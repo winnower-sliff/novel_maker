@@ -379,6 +379,39 @@ export interface MemoryBlock {
   createdAt: number
 }
 
+/** 事件类型：event=发生的事 / relation=人物关系变化 / place=地点转移 / foreshadow=伏笔埋设或回收 */
+export type EventKind = 'event' | 'relation' | 'place' | 'foreshadow'
+
+/**
+ * 事件时间线（全书档案，系统自动抽取的参考材料，以正文为准）。
+ * 挂章节 id 而不挂线：分叉线共享祖先章的事件；「第 N 章」按请求的线用有效章序列现算，这里不存。
+ */
+export interface StoryEvent {
+  id: string
+  chapterId: string
+  /** 本章内的次序（从 1 起） */
+  seq: number
+  kind: EventKind
+  /** 涉及人物名（照正文称呼，不要求已在人物表里） */
+  characters: string[]
+  place: string
+  /** 一句话描述 */
+  description: string
+  /** 本章原句（服务端核对过确在正文里） */
+  evidence: string
+  createdAt: number
+}
+
+/** 人物「已知清单」的一条：谁在哪一章、因为哪个事件得知了什么 */
+export interface KnowledgeItem {
+  id: string
+  characterId: string
+  chapterId: string
+  eventId: string
+  fact: string
+  createdAt: number
+}
+
 export interface ChatMessageRow {
   id: string
   bookId: string

@@ -13,13 +13,19 @@ import { dataDir } from './paths.js'
  * - chapters: 线内 order_no 连续；parent_chapter_id 链到分叉点（跨线）
  * - memories: 前情梗概（kind=running，每线一行，新章入书后合并更新，last_chapter_id 记覆盖到的最后一章）；
  *   kind=legacy 是旧的逐章压缩块，只读保留；最近章细记在 chapters.summary
+ * - events: 事件时间线（全书档案）。挂章节 id 而不挂线——分叉线共享祖先章的事件，不拷贝；
+ *   「第 N 章」按请求的线用有效章序列现算，不落库（各线章序号从 1 重排，存了反而会错）
+ * - character_knowledge: 人物「已知清单」（谁在哪一章得知了什么）。人物挂线（分叉时深拷贝），
+ *   所以清单也挂线：分叉时只带走分叉点之前那些章带来的所知
+ * - archive_marks: 每章的事件抽取记录（正文哈希）：正文没变就不再重复调模型，变了（改稿）才重抽
  */
 
 let db: DatabaseSync | null = null
 
 /** 表结构版本（PRAGMA user_version）：改 SCHEMA 或 migrate 时 +1，老库升级前会自动留快照 */
 // 2：memories 加 kind / last_chapter_id（前情梗概改为合并式）
-const SCHEMA_VERSION = 2
+// 3：events / character_knowledge / archive_marks 三张新表（全书档案：事件时间线与人物已知清单）
+const SCHEMA_VERSION = 3
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS books (
@@ -176,6 +182,33 @@ CREATE TABLE IF NOT EXISTS sample_sections (
   chars INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS events (
+  id TEXT PRIMARY KEY,
+  chapter_id TEXT NOT NULL REFERENCES chapters(id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL DEFAULT 1,
+  kind TEXT NOT NULL DEFAULT 'event',
+  characters TEXT DEFAULT '[]',
+  place TEXT DEFAULT '',
+  description TEXT NOT NULL,
+  evidence TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS character_knowledge (
+  id TEXT PRIMARY KEY,
+  character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+  chapter_id TEXT NOT NULL REFERENCES chapters(id) ON DELETE CASCADE,
+  event_id TEXT NOT NULL DEFAULT '' REFERENCES events(id) ON DELETE CASCADE,
+  fact TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS archive_marks (
+  chapter_id TEXT PRIMARY KEY REFERENCES chapters(id) ON DELETE CASCADE,
+  content_hash TEXT NOT NULL,
+  at INTEGER NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_chapters_line ON chapters(line_id, order_no);
 CREATE INDEX IF NOT EXISTS idx_versions_chapter ON chapter_versions(chapter_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_cards_line ON cards(line_id, kind);
@@ -185,6 +218,9 @@ CREATE INDEX IF NOT EXISTS idx_memories_line ON memories(line_id, from_order);
 CREATE INDEX IF NOT EXISTS idx_messages_book ON messages(book_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_jobs_book ON jobs(book_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_sections_sample ON sample_sections(sample_id, start);
+CREATE INDEX IF NOT EXISTS idx_events_chapter ON events(chapter_id, seq);
+CREATE INDEX IF NOT EXISTS idx_knowledge_character ON character_knowledge(character_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_knowledge_chapter ON character_knowledge(chapter_id);
 `
 
 export function getDb(): DatabaseSync {
