@@ -49,12 +49,13 @@ const SUMMARY_2 = '老船工点破悬赏。'
 const CONTENT_3 = '来人穿着一身灰色的袍子，站在船头不肯坐下。'
 const SUMMARY_3 = '灰袍人现身。'
 
-// ── ① 旧结构造库：先用现行代码建一个全新库，再把阶段二加的表全删掉、版本号退回 2，灌入旧数据 ──
+// ── ① 旧结构造库：先用现行代码建一个全新库，再把阶段二加的表全删掉、人物别称列删掉、版本号退回 2，灌入旧数据 ──
 dbMod.getDb()
 dbMod.closeDb()
 const raw = new DatabaseSync(join(DATA, 'novel.db'))
 for (const t of ['archive_marks', 'character_knowledge', 'events'])
   raw.exec(`DROP TABLE IF EXISTS ${t}`)
+raw.exec('ALTER TABLE characters DROP COLUMN aliases')
 raw.exec('PRAGMA user_version = 2')
 raw
   .prepare(
@@ -206,7 +207,14 @@ try {
     '新表 events / character_knowledge / archive_marks 就位',
     ['events', 'character_knowledge', 'archive_marks'].every((t) => tables.includes(t))
   )
-  ok('结构版本号升到 3', db.prepare('PRAGMA user_version').get().user_version === 3)
+  ok('结构版本号升到 4', db.prepare('PRAGMA user_version').get().user_version === 4)
+  ok(
+    '人物表补了别称列 aliases，存量人物起初没有别称',
+    db
+      .prepare('PRAGMA table_info(characters)')
+      .all()
+      .some((c) => c.name === 'aliases') && store.getCharacter('old-p1')?.aliases.length === 0
+  )
   const count = (t) => db.prepare(`SELECT count(*) AS n FROM ${t}`).get().n
   ok(
     '旧数据一行不少（书 1 / 线 1 / 章 3 / 人物 1 / 卡 1 / 伏笔 1 / 记忆 1）',

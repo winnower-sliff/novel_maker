@@ -342,6 +342,11 @@ export interface Character {
   relations: CharacterRelation[]
   pinned: boolean
   tags: string[]
+  /**
+   * 别称：正文里对这个人的其他称呼（船娘、周叔……），系统抽事件时按正文逐字核对后记下，只增不删。
+   * 检索与写作简报按它认人；参考材料，以正文为准。
+   */
+  aliases: string[]
   createdAt: number
   updatedAt: number
 }
