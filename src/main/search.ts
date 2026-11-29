@@ -2,6 +2,7 @@ import type { Card, Chapter, Character, StoryEvent } from '../shared/types.js'
 import {
   ensureIndex,
   excerpt,
+  ftsAvailable,
   type MemDoc,
   matchPassages,
   type PassageHit,
@@ -51,12 +52,18 @@ function stringValues(v: unknown, out: string[] = []): string[] {
   return out
 }
 
+/** 带标签的字段：有内容才出现（没有就不留一个空标签） */
+function field(label: string, value: string): string {
+  const v = value.trim()
+  return v ? `${label}：${v}` : ''
+}
+
 function cardText(c: Card): string {
   return [
     c.title,
     c.tags.join('、'),
-    `读者已知：${c.readerText}`,
-    `作者真相：${c.authorText}`,
+    field('读者已知', c.readerText),
+    field('作者真相', c.authorText),
     stringValues(c.data).join('；')
   ]
     .filter((s) => s.trim())
@@ -68,15 +75,14 @@ function characterText(c: Character): string {
     .filter(([, v]) => v !== null && v !== undefined && v !== '')
     .map(([k, v]) => `${k}：${typeof v === 'string' ? v : JSON.stringify(v)}`)
     .join('；')
-  const rel = c.relations.map((r) => `${r.to}（${r.label}）`).join('、')
   return [
     `${c.name}${c.role ? `（${c.role}）` : ''}`,
     c.tags.join('、'),
     stringValues(c.data).join('；'),
-    `状态：${state}`,
-    `关系：${rel}`
+    field('状态', state),
+    field('关系', c.relations.map((r) => `${r.to}（${r.label}）`).join('、'))
   ]
-    .filter((s) => s.trim() && !s.endsWith('：'))
+    .filter((s) => s.trim())
     .join('｜')
 }
 
@@ -339,4 +345,122 @@ export function searchProject(lineId: string, q: string, opts: SearchOptions = {
     ? [head, ...rows, ...notes].join(N)
     : `没有找到与「${query}」相关的内容。可以换个说法（人名、器物名用原样），或用 list_chapters 按纪要翻。`
   return { data, count: rows.length, tokens: words }
+}
+
+// ── 相关前情（写作简报自动注入） ─────────────────────────────────────────────
+
+/** 任务简报里的写作指令用词（基调、节奏、伏笔……）：拿它们去查前情只会查出一堆无关的 */
+const INSTRUCTION_WORDS = new Set(
+  (
+    '基调 节奏 短句 长句 情绪 动作 场景 氛围 对话 描写 心理 悬念 冲突 铺垫 交代 收尾 结尾 开头 中段 段落 ' +
+    '字数 文风 范文 模仿 避免 直接 点破 含义 读者 角色 人物 情节 走向 主线 支线 故事 本章 一章 任务 简报 要求 ' +
+    '目标 风格 语言 文字 笔法 叙事 视角 镜头 细节 设定 伏笔 线索 暗线 明线 高潮 转折 反派 主角 配角 前期 后期 ' +
+    '之前 之后 后来 曾经 现在 未来 时间 事件 关系 状态 变化 发展 推进 展开 延续 承接 呼应 对照 衬托 渲染 强化 ' +
+    '突出 强调 需要 应该 可以 必须 不要 注意 记得 一点 一些 这个 那个 时候 地方 东西 事情 问题 答案 真相 秘密'
+  ).split(' ')
+)
+const MAX_KEYWORDS = 10
+const MAX_CAST = 6
+const RELATED_EVENTS = 6
+const RELATED_EXCERPTS = 3
+/** 不带简报时的「最近事件」条数 */
+const RECENT_EVENTS = 5
+
+export interface RelatedMemory {
+  /** 最相关在前（同分取较新的章）；pos = 本线章号 */
+  events: Array<{ pos: number; event: StoryEvent }>
+  /** 原文摘句，每章至多一段 */
+  excerpts: Array<{ pos: number; title: string; text: string }>
+}
+
+/**
+ * 相关前情：从任务简报里认出人物与关键词，查事件时间线与全文索引，取最相关的事件与原文摘句。
+ * 没有简报文本（导演的通用简报）时只带最近几条事件。全是系统自动整理的参考材料，细节以正文为准。
+ */
+export function pickRelated(lineId: string, focus: string, chapters: Chapter[]): RelatedMemory {
+  const posOf = new Map(chapters.map((c, i) => [c.id, i + 1]))
+  const events = store.listEvents([...posOf.keys()])
+  if (!focus.trim())
+    return {
+      events: events
+        .slice(-RECENT_EVENTS)
+        .map((event) => ({ pos: posOf.get(event.chapterId) ?? 0, event })),
+      excerpts: []
+    }
+
+  const cast = store
+    .listCharacters(lineId)
+    .filter((c) => c.name.length >= 2 && focus.includes(c.name))
+    .slice(0, MAX_CAST)
+  // 关键词分两档：书里已有名目的（设定卡标题 / 标签、伏笔标题、事件地点）优先，其余的备选
+  const named = new Set(
+    [
+      ...store.listCards(lineId).flatMap((c) => [c.title, ...c.tags]),
+      ...store.listForeshadows(lineId).map((f) => f.title),
+      ...events.map((e) => e.place)
+    ]
+      .filter(Boolean)
+      .flatMap((s) => tokenize(s))
+  )
+  const seen = new Set<string>()
+  const keywords: Array<{ word: string; weight: number }> = []
+  for (const [tier, words] of [
+    [2, [...named]],
+    [1, tokenize(focus)]
+  ] as const)
+    for (const w of words) {
+      if (keywords.length >= MAX_KEYWORDS) break
+      if (w.length < 2 || seen.has(w) || INSTRUCTION_WORDS.has(w)) continue
+      if (cast.some((c) => c.name.includes(w) || w.includes(c.name))) continue
+      seen.add(w)
+      keywords.push({ word: w, weight: tier })
+    }
+  const castNames = cast.map((c) => c.name)
+  const score = (text: string): number =>
+    keywords.reduce((s, k) => s + (text.includes(k.word) ? k.weight : 0), 0) +
+    castNames.reduce((s, n) => s + (text.includes(n) ? 3 : 0), 0)
+
+  const picked = events
+    .map((e) => ({ e, s: score(`${e.description} ${e.characters.join(' ')} ${e.place}`) }))
+    .filter((x) => x.s >= 2)
+    .sort((a, b) => b.s - a.s || (posOf.get(b.e.chapterId) ?? 0) - (posOf.get(a.e.chapterId) ?? 0))
+    .slice(0, RELATED_EVENTS)
+    .map((x) => ({ pos: posOf.get(x.e.chapterId) ?? 0, event: x.e }))
+
+  // 原文摘句：有人物时查「人物 × 关键词」同时出现的段落，没有人物时查关键词同时出现的段落
+  const wanted = keywords.map((k) => k.word)
+  const groups = castNames.length ? castNames.flatMap((n) => wanted.map((k) => [n, k])) : [wanted]
+  const candidates = new Map<string, { ref: string; text: string }>()
+  if (ftsAvailable() && wanted.length) {
+    ensureIndex()
+    for (const terms of groups) {
+      if (!terms.length) continue
+      for (const h of matchPassages(terms, true, 12))
+        if (posOf.has(h.ref) && !candidates.has(`${h.ref}:${h.pos}`))
+          candidates.set(`${h.ref}:${h.pos}`, { ref: h.ref, text: h.text })
+    }
+  } else {
+    for (const c of chapters) {
+      if (!groups.some((g) => g.every((t) => c.content.includes(t)))) continue
+      for (const p of passages(c.content))
+        candidates.set(`${c.id}:${p.start}`, { ref: c.id, text: p.text })
+    }
+  }
+  const excerptHits = [...candidates.values()]
+    .map((p) => ({ ...p, s: score(p.text) }))
+    .filter((p) => p.s >= 2)
+    .sort((a, b) => b.s - a.s || (posOf.get(b.ref) ?? 0) - (posOf.get(a.ref) ?? 0))
+  const used = new Set<string>()
+  const excerpts: RelatedMemory['excerpts'] = []
+  for (const h of excerptHits) {
+    if (excerpts.length >= RELATED_EXCERPTS) break
+    if (used.has(h.ref)) continue
+    used.add(h.ref)
+    excerpts.push({
+      pos: posOf.get(h.ref) ?? 0,
+      title: chapters.find((c) => c.id === h.ref)?.title ?? '',
+      text: excerpt(h.text, [...castNames, ...wanted], 40, 80)
+    })
+  }
+  return { events: picked, excerpts }
 }
