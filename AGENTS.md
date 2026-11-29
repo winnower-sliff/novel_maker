@@ -15,7 +15,7 @@
   「写小说」= 和导演 agent 聊天、做选择；正文等一切内容由 agent 调工具落库。版本号从 v3.0.0 起，v1 旧数据不迁移。
 - **目录**：
   - `src/main/` 电脑端：`index.ts`（启动序列）、`server.ts`（HTTP + SSE）、`tray.ts`、`jobs.ts`（任务队列）、`db.ts` + `store.ts`（分叉树数据层）、`agent/`（`loop.ts` 循环、拦截工具与子智能体运行器、`writer.ts` 写作子智能体（提示 / 交稿主持 / 回执）、`tools.ts` CRUD 工具、`evidence.ts` 沉淀证据校验）、
-    `director/`（`callJson.ts` LLM 调用与重试、`prompts.ts`、`context.ts` 写作简报、`storyRecap.ts` 前情梗概合并、`steps.ts`、`onboard.ts`）、`handlers/`（invoke handler 按域拆）、`backup.ts`、`lint.ts`、`config.ts`、`usage.ts`、`samples.ts`、`sampleParse.ts`（范文切节）、`llm.ts`、`llmOpenai.ts`、`broadcast.ts`、`eventSink.ts`（事件出口）、`connect.ts`（连接地址）、`paths.ts`（数据目录）、`serverState.ts`（服务状态）、`autostart.ts`（开机自启）、`buildInfo.ts`（构建指纹）
+    `director/`（`callJson.ts` LLM 调用与重试、`prompts.ts`、`context.ts` 写作简报、`storyRecap.ts` 前情梗概合并、`archive.ts` 事件时间线与人物已知清单、`steps.ts`、`onboard.ts`）、`handlers/`（invoke handler 按域拆）、`backup.ts`、`lint.ts`、`searchIndex.ts`（分词 + FTS5 索引）、`search.ts`（全书检索 + 相关前情）、`config.ts`、`usage.ts`、`samples.ts`、`sampleParse.ts`（范文切节）、`llm.ts`、`llmOpenai.ts`、`broadcast.ts`、`eventSink.ts`（事件出口）、`connect.ts`（连接地址）、`paths.ts`（数据目录）、`serverState.ts`（服务状态）、`autostart.ts`（开机自启）、`buildInfo.ts`（构建指纹）
   - `src/shared/`：`contract.ts`（zod 契约，单一事实源）、`types.ts`、`providers.ts`（provider 预设与模型槽）
   - `mobile/`：手机端独立 vite 应用（React 19 + Tailwind v4 + TanStack Query + zustand），产物 `dist-mobile/`
   - `mobile-app/`：Capacitor 壳 + Android 工程（原生插件 `ApkUpdaterPlugin`、`ExportPlugin`、`AppRestartPlugin`）
@@ -51,13 +51,16 @@
   思考模式默认关闭（思考 token 计入 max_tokens），仅 chat 链路开启。API Key 存 `settings.json`，`settings:save` 只写不读、回读掩码。
   `settings.json` 不经 zod：旧配置里已移除 provider 的残段（`profiles` / `apiKeys` 的键、`routing` 槽）由 `config.ts` 的 `sanitize()` 在加载时于内存中清洗并写一条 `[config]` 日志——不改名、不落盘，下次保存设置才写回。
 - **模块纪律**：tsc 直出 ESM、无 bundler，`module=NodeNext`——相对 import 必须带 `.js`，目录导入要写到文件（`./handlers/index.js`）。两套 tsconfig 都是 `strict` + `noUncheckedIndexedAccess` + `erasableSyntaxOnly`（不写 enum、参数属性这类不可擦除语法）。
-- **数据层**（`db.ts` + `store.ts`）：内置 `node:sqlite`，**一律不用原生模块**。表：books / lines / chapters / chapter_versions / cards / characters / foreshadows / memories / messages / jobs / samples / sample_sections。
-  `SCHEMA_VERSION`（`PRAGMA user_version`，现为 2）——改表结构或 migrate 时 +1，老库升级前自动留快照。
+- **数据层**（`db.ts` + `store.ts`）：内置 `node:sqlite`，**一律不用原生模块**。表：books / lines / chapters / chapter_versions / cards / characters / foreshadows / memories / messages / jobs / samples / sample_sections /
+  events / character_knowledge / archive_marks（阶段二的全书档案）。
+  `SCHEMA_VERSION`（`PRAGMA user_version`，现为 3）——改表结构或 migrate 时 +1，老库升级前自动留快照。
+  全文索引 `search_fts`（FTS5 虚表，只有章节正文段落）**不在 SCHEMA 里**：由 `searchIndex.ts` 第一次用到时探测着建，本机 SQLite 不带 FTS5 也不影响开库。
 - **分叉树**：每本书一条激活线，可从任意章之后开新线；不分卷、不合并、无状态机、无真删除（一切重来 = 分叉）。
   - `effectiveChapters(lineId)` = 分叉点章所在线的有效章里到它为止（含）的前缀 + 本线章节按序拼接，是分叉树的核心读操作——**按位置截取**，分叉点章可以是直接父线的章，也可以是更早祖先线继承下来的章。
     分叉点章不在时（历史遗留）才用 `lines.fork_order` 兜底：只拿它比较直接父线自己的章，继承来的祖先章全部保留；起点章不可删。
   - **「第 N 章」= 本线有效章序列里的位置**：本线自己的章序号（`order_no`）从 1 重排，跨线不可比——要定位一章用章节 id。
   - `forkLine` 在事务里深拷贝 cards / characters / foreshadows，设定各线独立演化；前情梗概在覆盖范围没越过分叉点时一并带过去，各线此后独立演化。
+    人物的已知清单跟着人物副本走，只带分叉点之前那些章带来的所知；事件挂章节、各线共享祖先章的事件，不拷贝。
   - 删除（删书 / 线 / 卡 / 人物 / 伏笔）前自动 `snapshotDb` 留快照；归档 = `book:update {archived:true}`（内容全保留），彻底删除走 `book:delete`（带确认参数）。
 - **数据安全**（`backup.ts`）：每日一份 gzip 备份（近 7 天全留，更早每周 1 份共 8 桶）；删除前快照只留最新 30 份，manual / pre-migrate / pre-restore 永不自动清。
   `backup:list / create / restore`——恢复是进程内换库，先留 pre-restore 快照，失败自动换回；手机入口在设置页「备份与恢复」。`settings.json` 原子写（tmp → rename），损坏时改名 `settings.json.corrupt-<时间>` 保全后用默认值。
@@ -82,8 +85,21 @@
   旧的逐章压缩块（`kind=legacy`）只读保留、不再新增，仅在首次合并时当参考材料、没有 `running` 时回退注入。
   改稿（`revise_chapter` / `job:startRevise`）成功后同样走后台：按新正文重写该章纪要，再对梗概做增量合并。
   改到子线也继承的章（在分叉点之前）时，那些线的梗概行删掉，下次进入时整份重建；它们的合并恰好在跑，那步作废、下一步重算。
-- **写作简报**（`director/context.ts` 的 `buildStoryBrief`）：主智能体与写作子智能体共用同一份上下文——钉选设定 → 前情梗概 → 人物现状 → 未闭合伏笔 → 本章出场人物人设 → 相关设定卡 → 近 8 章纪要 → 已批准的本章计划。
-  写作子智能体的记忆简报以任务简报作 focus，会多带出场人物的人设（`characters.data`，最多 6 人）与相关设定卡（非钉选里本章提到的，带完整 `data`，最多 5 张）；`books.styleSample` 作「文风范例」，连同红线 / 正负词 / 文风 / 目标字数由服务端自动附进写手的系统提示（硬约束在前、记忆简报在后），`genStyleRefs` 按简报检索一段范文作起点。
+- **事件时间线与人物已知清单（全书档案）**（`director/archive.ts`，阶段二）：每章入书后用 utility 槽按正文抽 3-8 条事件（类型 事件 / 关系变化 / 地点转移 / 伏笔、涉及人物、地点、一句话描述、本章原句），
+  落 `events`（挂章节 id）；同一次产出「谁因此得知了什么」追加进人物的已知清单 `character_knowledge`（挂人物，每人上限 30 条、超出丢最旧、同一件事只记一次）。
+  原句复用 `evidence.ts` 的归一化规则逐字核对，对不上的整条丢弃；人物表里查无此人的「得知」不记。**它只是参考材料**：不自动改设定卡、人物状态或正文，作者保留最终决定权。
+  「第 N 章」不落库，由读的一方按自己那条线的有效章序列现算。调度与梗概合并同款：fire-and-forget、失败只记日志并冷却 60 秒、同线串行、恢复过备份或章被改删则不写回；
+  `archive_marks` 记每章抽取时的正文指纹——没抽过或正文改过（`noteRevisedForArchive`）的章才抽，抽过且没变不重复调模型，长书回填新的先抽（每轮至多 60 章）。
+  钩子：入书（`jobs.onChapterCommitted`）、`get_write_context` / `delete_last_chapter` 后补建、三条改稿路径成功后重抽；删末章时它的事件 / 所知 / 抽取记录随章级联删除。
+  同一章被多条线共享时，同名人物在各线的副本各记一份所知。
+- **写作简报**（`director/context.ts` 的 `buildStoryBrief`）：主智能体与写作子智能体共用同一份上下文——钉选设定 → 前情梗概 → 人物现状 → 未闭合伏笔 → 本章出场人物人设（含「已知」清单）→ 相关设定卡 → 相关前情 → 近 8 章纪要 → 已批准的本章计划。
+  写作子智能体的记忆简报以任务简报作 focus，会多带出场人物的人设（`characters.data`，最多 6 人，各带最近 6 条「已知」）与相关设定卡（非钉选里本章提到的，带完整 `data`，最多 5 张）；
+  **相关前情**（`search.pickRelated`）按简报里的人物（名单匹配）与关键词（分词，书里已有名目的优先、写作指令用词排除）挑最相关 6 条事件（人物 ×3 + 关键词 ×2/1，同分取较新的章）+ 3 段原文摘句（人物 × 关键词同时出现的段落，每章至多一段），都带章号，整段 ≤1500 字、标题注明「系统自动整理，以正文为准」；没有简报文本的通用简报只带最近 5 条事件。
+  `books.styleSample` 作「文风范例」，连同红线 / 正负词 / 文风 / 目标字数由服务端自动附进写手的系统提示（硬约束在前、记忆简报在后），`genStyleRefs` 按简报检索一段范文作起点。
+- **全书检索**（`searchIndex.ts` 分词与索引、`search.ts` 的 `searchProject`，`search_project` 工具用它）：写入与查询都用 `Intl.Segmenter('zh', word)` 分词——分词器不认识人名，所以原文里相邻的单字两两成词（「林晚蹲」→ 林晚、晚蹲），虚词与提问套话是停用词。
+  章节正文段落进 FTS5 表 `search_fts`（BM25），入书 / 改稿同步重建该章、删章即删，每次换库后自检一次补上缺的章、清掉孤儿；标题 / 纪要 / 设定卡 / 人物 / 伏笔 / 事件体量小，查询时在内存里用同一套分词与 BM25 打分。
+  任何查询先做原样子串命中（排在最前、按章序——「最早哪章出现」看第一条），再补分词命中（按相关度；多个词先要求全中，全中没有放宽到任一）；短词（不足 3 字或分词后为空）只走原样命中。
+  没有 FTS5 时正文退回 LIKE 筛候选 + 内存打分（`searchProject` 的 `scan` 选项可强制走这条路）。每条命中带本线「第 N 章」、出处类型、摘句；只在纪要或标题里命中的逐条写明「正文里没有，以正文为准」，全部正文都没命中再加一行总提示。
 - **agent 循环**（`agent/loop.ts`）：`maxTurns` 30；每轮重建系统提示，注入书的基础信息、红线、正负词、文风与记忆简报（前情梗概 + 主要人物名单），稳定内容在前、动态在后（DeepSeek 前缀缓存按前缀命中），防长程遗忘。主智能体的拦截工具 `finish` / `write_chapter_draft` / `read_last_draft` / `commit_chapter` / `revise_chapter` / `spawn_subagent` 内联在 loop.ts；
   普通 CRUD 工具在 `agent/tools.ts`（读 / 写 / 删 / 线操作四类），返回 `{ok, summary, data, card?, cardMeta?}`——summary / card / cardMeta 给作者的工具卡（card = 展开后的详情，缺省用 data；cardMeta 并进卡片 meta，如累计字数、任务简报摘要），data 给 LLM（上限 30000 字）；**模型只看 data**。
   - free 模式（`job:startChat`，历史取最近 12 条 chat 消息）没有写章权限：意图工具 `propose_chapter` / `request_review` / `request_audit` 转成排队任务或文本回报。
@@ -91,7 +107,7 @@
   - **子智能体**共用 `runSubagent`（同一套循环嵌套跑，`maxTurns` 12）：透传父任务的取消信号与看门狗喂狗、只能调自己清单里的工具（模型幻觉出清单外的工具直接拒）。
     作者可见性看规格有没有 `cardMeta`：调查员对作者不可见；写作子智能体每调一个清单内的工具落一张工具卡（白话与思考照旧不进时间轴，清单外的幻觉工具不落卡）。
     `spawn_subagent` 派只读调查员（只带读工具、只回报结论，要翻大量资料但只要结论时派它去）；`write_chapter_draft` 与 `revise_chapter` 的 `brief` 派写作子智能体（`agent/writer.ts`）。
-  - **写作子智能体**：`write_chapter_draft {brief（60–4000 字，过短 / 过长都退回重提）, title?, targetWords?}` 派它。writer 槽、思考关、每轮 8000 token；工具 = 12 个读工具（`READ_TOOLS` + `get_character`）+ `submit_draft`（分段累计，按累计字数发 `job:progress`；`done` 时 lint，有 major 且退回不足 2 次就退回，附问题与负向词的全部出现位置）/ `revise_draft`（字面量精确替换，未命中报错）/ `finish`（回执：纪要 + 人物状态 / 伏笔 / 设定线索，各带 evidence；服务端用 `evidence.ts` 同一规则核对原句确在草稿里，对不上的丢弃并标出）。
+  - **写作子智能体**：`write_chapter_draft {brief（60–4000 字，过短 / 过长都退回重提）, title?, targetWords?}` 派它。writer 槽、思考关、每轮 8000 token；工具 = 12 个读工具（`READ_TOOLS` + `get_character`，`get_character` 带〔已知清单〕）+ `submit_draft`（分段累计，按累计字数发 `job:progress`；`done` 时 lint，有 major 且退回不足 2 次就退回，附问题与负向词的全部出现位置）/ `revise_draft`（字面量精确替换，未命中报错）/ `finish`（回执：纪要 + 人物状态 / 伏笔 / 设定线索，各带 evidence；服务端用 `evidence.ts` 同一规则核对原句确在草稿里，对不上的丢弃并标出）。
     时间轴上作者看得到全过程：动笔前先上墙一张「派写手」卡（详情 = 任务简报全文，`meta.brief` = 前 120 字直接露在卡面），写手每调一个工具落一张卡（`meta.words` = 那一刻的累计字数，详情只有说明与自检结论、不带正文），交回再落一张「写手交稿」卡（字数 + 自检结论 + 纪要）。进度从动笔的 0 字报起，写手收工（含取消）清空；整章重写（`revise_chapter` 的 `brief`）同样落卡、报进度（相位 `revise`）。
     跑满轮数没交回执：用已收稿内容 + 空纪要继续；没走交稿工具、直接输出够长（≥200 字）的正文：整章收下并在回执里注明；取消沿 AbortSignal 上抛，草稿只在内存里、不入书。全文只存在主循环的 `lastDraft` 供 `commit_chapter`，章的 `meta.brief` 记任务简报。
   - `revise_chapter` 三条路径：`edits`（主智能体先 `read_chapter`，直接给「原文 → 改后」，未点名处一字不动；逐条校验，缺 replace 的整条拒，免得半截 edit 被当成删除）→ `brief`（作者明确要求推倒重写时派写作子智能体，看着原章改、不查字数）→ 只给 `instruction` 时兜底走 `genRevisePlan`。
@@ -128,9 +144,10 @@
   临时目录建在 `%LOCALAPPDATA%\Temp`（`nm-` 前缀），每套用完自己删——公共收尾在 `scripts/temp-dir.mjs`（先等子进程退出、关本进程的 sqlite 句柄，再删；被占用就重试）。
   总入口每套跑前 / 跑后比对 Temp 下的 `nm-*` 目录，留下没删的点名并判该套失败。
   - LLM 桩（`smoke-m3-stub.mjs` 端口 3923、`smoke-llm-stub.mjs` 端口 3922）是**队列式**的：每来一次 `/v1/chat/completions` 弹出下一个预设响应，调用顺序一变就全盘错位。改 prompt 步数或增减工具调用轮，都要同步改队列。
-    后台记忆调用（前情梗概合并 / 改稿后重写章纪要，身份行在 `director/storyRecap.ts`）与主链路并发到达、顺序不定，走桩的**旁路应答**（按系统提示的身份行识别，不吃队列）；新增后台模型调用照此办理，不要去关功能迁就队列。
+    后台记忆调用（前情梗概合并 / 改稿后重写章纪要，身份行在 `director/storyRecap.ts`；章后抽事件时间线「你是全书档案维护员」，身份行在 `director/archive.ts`）与主链路并发到达、顺序不定，走桩的**旁路应答**（按系统提示的身份行识别，不吃队列）；新增后台模型调用照此办理，不要去关功能迁就队列——三个桩（`smoke-m3-stub` / `smoke-writer-subagent` / `smoke-memory`）要一起加，漏一个就会吃掉别的队列。
     子智能体的调用与主循环嵌套到达，同样按 system 身份行路由到**独立队列**（`WRITER_QUEUE` / `RESEARCH_QUEUE`，不吃主队列；身份行「你是写作子智能体」在 `agent/writer.ts`、「你是只读调查员」在 `agent/loop.ts`）。写章队列里没有正文响应：交稿、退回、回改、回执都在写手队列里。
   - `smoke-memory.mjs` 不起 dist 服务：直接调 dist 模块，模型请求打到脚本内的桩（端口 3980），合并是否落库靠 `storyRecapSettled()` 等待。
+  - `smoke-memory-archive.mjs`（全书档案，桩端口 3978）同样直调 dist 模块：v2 旧库迁到 3 后旧数据一行不少、事件抽取与原句校验、已知清单上限、检索命中带章号与出处 / 短词兜底 / 只在纪要命中的标注、改稿重抽与索引同步、删末章、分叉线章号与所知继承、相关前情注入、抽取失败冷却；抽取是否落库靠 `eventExtractionSettled()` 等待。
   - `smoke-writer-subagent.mjs` 自带按身份行路由的桩（端口 3976）并订阅 SSE，覆盖交稿 / 退回 / 回执 / 超轮 / 取消 / 三条改稿路径，以及时间轴可见性（派写手卡带简报、写手的卡带累计字数、进度事件与 payload 落库、卡片详情不带正文）。
   - 桩开关：`SKIP_ONBOARD=1`（已开书续写）、`CHAT_FIRST=1`、`CHAT_IN_QUEUE=0`、`AGENT_MODE=1`、`PLAN_MODE=1`、`SUBAGENT=1`。带 LLM 的冒烟脚本都设 `negativeWords`（如 `['忽然']`），对齐桩的写手队列（交两段 → 被退回 → 改 → 复检 → 回执）。
 
@@ -160,6 +177,9 @@
 19. **冒烟断言「模型看到了什么」只能查 tool_result（= 工具的 `data`）**：`summary` 与 `card` 只进作者的工具卡，不回给模型。拦截工具的失败提示（如「改稿未命中原文」「自检退回」）只写在 summary 里模型根本看不到——要模型照着改的话必须写进 data。
 
 20. **工具入参必须声明在 `input_schema.properties` 里**：写在 properties 外面（曾是 `commit_chapter` 的 `quickActions`，自 `b1b3a48` 起）是 JSON Schema 认不出的孤儿键，真实模型看不见这个参数、建议钮一直出不来；冒烟桩照样传参所以全绿。`smoke-memory.mjs` 有一条「工具入参不得越界」的断言兜底，新增拦截工具别再手滑。
+
+21. **FTS5 虚表不能写进 `db.ts` 的 SCHEMA**：本机 SQLite 若不带 FTS5，`db.exec(SCHEMA)` 会直接抛、整库打不开。`search_fts` 由 `searchIndex.ts` 探测着建（带不了就退回 LIKE + 内存打分），每次换库后重新探测。
+    另外 `tsc` 报类型 / 语法错误时照样会吐 `dist`（没开 `noEmitOnError`）——build 报错后别拿 dist 跑冒烟，那可能是半新半旧的产物；冒烟前先看 build 的退出码。
 
 ## 入口
 
