@@ -12,6 +12,7 @@ import { knowledgeText, scheduleEventExtraction } from '../director/archive.js'
 import { buildWriteContext } from '../director/context.js'
 import { scheduleStoryRecap } from '../director/storyRecap.js'
 import { chapterNoOfLabel } from '../sampleParse.js'
+import { searchProject } from '../search.js'
 import * as store from '../store.js'
 import { evidenceInText } from './evidence.js'
 
@@ -248,15 +249,15 @@ export function toolDefs(): ToolDef[] {
     {
       name: 'search_project',
       description:
-        '跨板块关键词搜索：设定卡/人物/伏笔/章节正文一次全查（章节命中给摘句）。scope 可限定单板块（cards/characters/foreshadows/chapters）。找前文原句/设定出处用。',
+        '全书检索（中文分词全文索引）：章节正文 / 章节纪要 / 章节标题 / 设定卡 / 人物 / 伏笔 / 事件时间线一次全查，按相关度排。每条带本线「第 N 章」、出处类型和摘句；正文命中按章序列（答「最早哪章出现」直接看第一条）。人名器物名用原样搜最准；scope 可限定单板块（chapters/cards/characters/foreshadows/events）。只在纪要或标题里命中的会标明「正文里没有，以正文为准」。找前文原句 / 设定出处 / 某人某物在哪几章出现过用。',
       input_schema: {
         type: 'object',
         properties: {
           q: { type: 'string' },
           scope: {
             type: 'string',
-            enum: ['cards', 'characters', 'foreshadows', 'chapters'],
-            description: '可选：限定搜索板块，缺省全查'
+            enum: ['chapters', 'cards', 'characters', 'foreshadows', 'events'],
+            description: '可选：限定搜索板块（chapters=正文+标题+纪要），缺省全查'
           }
         },
         required: ['q']
@@ -820,44 +821,21 @@ export function execTool(name: string, input: Record<string, unknown>, ctx: Tool
     }
     case 'search_project': {
       const { lineId } = ctxLine(ctx)
-      const q = String(input.q ?? '')
+      const q = typeof input.q === 'string' ? input.q.trim() : ''
       if (!q) return { ok: false, summary: '搜索词为空', data: 'q 不能为空' }
       const scope =
+        input.scope === 'chapters' ||
         input.scope === 'cards' ||
         input.scope === 'characters' ||
         input.scope === 'foreshadows' ||
-        input.scope === 'chapters'
+        input.scope === 'events'
           ? input.scope
           : undefined
-      const rows: string[] = []
-      if (!scope || scope === 'cards')
-        for (const c of store.listCards(lineId, { q }))
-          rows.push(`[设定卡] ${c.title} (id=${c.id})`)
-      if (!scope || scope === 'characters')
-        for (const c of store.listCharacters(lineId, { q }))
-          rows.push(`[人物] ${c.name} (id=${c.id})`)
-      if (!scope || scope === 'foreshadows')
-        for (const f of store.listForeshadows(lineId))
-          if (f.title.includes(q) || f.detail.includes(q))
-            rows.push(`[伏笔] ${f.title} (id=${f.id})`)
-      if (!scope || scope === 'chapters') {
-        store.effectiveChapters(lineId).forEach((c, i) => {
-          const idx = c.content.indexOf(q)
-          const inTitle = c.title.includes(q)
-          if (idx >= 0 || inTitle || c.summary.includes(q)) {
-            // 只在标题 / 纪要里出现时点名「正文里没有」：否则模型会带着 q 去读章，扑空后以为两个工具互相矛盾
-            const snip =
-              idx >= 0
-                ? `：…${c.content.slice(Math.max(0, idx - 30), idx + 50).replace(/\n/g, ' ')}…`
-                : `：正文里没有「${q}」，只出现在${inTitle ? '标题' : '章节纪要'}里（纪要是事后概括，用词可能与正文不同，以正文为准）`
-            rows.push(`[章节] 第${i + 1}章《${c.title}》 (id=${c.id})${snip}`)
-          }
-        })
-      }
+      const res = searchProject(lineId, q, { scope })
       return {
         ok: true,
-        summary: `搜「${q}」命中 ${rows.length} 条${scope ? `（${scope}）` : ''}`,
-        data: rows.length ? rows.slice(0, 30).join(N) : `没有找到与「${q}」相关的内容`
+        summary: `搜「${q}」命中 ${res.count} 条${scope ? `（${scope}）` : ''}`,
+        data: res.data
       }
     }
     case 'list_samples': {

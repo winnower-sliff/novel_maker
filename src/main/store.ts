@@ -26,6 +26,7 @@ import type {
 } from '../shared/types.js'
 import { getDb, snapshotDb } from './db.js'
 import { parseSampleSections } from './sampleParse.js'
+import { indexChapterContent, unindexChapter } from './searchIndex.js'
 
 /** 行→对象映射（snake_case 列 ↔ camelCase 字段） */
 
@@ -592,6 +593,7 @@ export function insertChapter(input: {
     now,
     now
   )
+  indexChapterContent(id, input.content)
   return getChapter(id) as Chapter
 }
 
@@ -606,6 +608,7 @@ export function replaceChapterContent(chapterId: string, content: string): Chapt
     Date.now(),
     chapterId
   )
+  indexChapterContent(chapterId, content)
   return getChapter(chapterId)
 }
 
@@ -638,6 +641,7 @@ export function deleteLastChapter(lineId: string): Chapter | null {
   }
   db.prepare('DELETE FROM chapter_versions WHERE chapter_id = ?').run(last.id)
   db.prepare('DELETE FROM chapters WHERE id = ?').run(last.id)
+  unindexChapter(last.id)
   // 前情梗概盖到了被删的章：不做「反合并」，直接删掉，之后由后台按现有章节重建
   const running = getRunningMemory(lineId)
   if (running && !effectiveChapters(lineId).some((c) => c.id === running.lastChapterId))
