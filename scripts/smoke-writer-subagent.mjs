@@ -92,7 +92,9 @@ const SIDE = [
         }
       ]
     })
-  ]
+  ],
+  // 已知清单补问（整章没抽到「得知」时追加的一次后台调用）：回空即可
+  ['你是人物所知记录员', JSON.stringify({ learned: [] })]
 ]
 const queues = { main: [], writer: [] }
 const seen = []

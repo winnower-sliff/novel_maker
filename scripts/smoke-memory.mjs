@@ -123,6 +123,9 @@ const llm = createServer((req, res) => {
     } else if (system.includes('你是全书档案维护员')) {
       // 改稿后的事件重抽（阶段二）：这套只验前情梗概，回空事件即可，别让它吃掉 agent 循环的队列
       text = JSON.stringify({ events: [] })
+    } else if (system.includes('你是人物所知记录员')) {
+      // 已知清单补问（阶段二补强）：同样回空，别吃队列
+      text = JSON.stringify({ learned: [] })
     } else if (user.includes('BADJSON-PROBE')) {
       // 第一次回一段不是 JSON 的话，第二次才给合法 JSON
       if (badJsonPending) text = '{"ok":true}'
@@ -211,7 +214,7 @@ try {
     'memories 补了 kind / last_chapter_id 两列',
     memCols.includes('kind') && memCols.includes('last_chapter_id')
   )
-  ok('结构版本号升到 3', db.prepare('PRAGMA user_version').get().user_version === 3)
+  ok('结构版本号升到 4', db.prepare('PRAGMA user_version').get().user_version === 4)
   const oldRows = db.prepare('SELECT id, kind, content FROM memories ORDER BY id').all()
   ok(
     '旧 memories 行全部变成 legacy 且内容原样保留',

@@ -170,6 +170,8 @@ const llm = createServer((req, res) => {
       archiveCalls += 1
       const next = archiveQueue.shift()
       text = JSON.stringify(next ?? defaultArchive(user))
+    } else if (system.includes('你是人物所知记录员')) {
+      text = JSON.stringify({ learned: [] })
     } else if (system.includes('你是前情梗概维护员')) {
       text = JSON.stringify({ plot: '林晚捡到黑陶罐，随船离港。', timePlace: '夜，货船。' })
     } else if (system.includes('你是章纪要维护员')) {
