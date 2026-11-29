@@ -8,6 +8,7 @@ import type {
   ToolDef
 } from '../../shared/types.js'
 import { snapshotDb } from '../db.js'
+import { knowledgeText, scheduleEventExtraction } from '../director/archive.js'
 import { buildWriteContext } from '../director/context.js'
 import { scheduleStoryRecap } from '../director/storyRecap.js'
 import { chapterNoOfLabel } from '../sampleParse.js'
@@ -194,7 +195,7 @@ export function toolDefs(): ToolDef[] {
     {
       name: 'get_character',
       description:
-        '读单个人物完整详情：〔标签〕+〔人设 data〕全文+活状态+关系网。人设内容多时用它精读（比 list_characters 全量省）。',
+        '读单个人物完整详情：〔标签〕+〔人设 data〕全文+活状态+关系网+〔已知清单〕（他到每一章为止确认知道了什么，系统按正文自动整理；不在清单里的事他还不知道）。人设内容多时用它精读（比 list_characters 全量省）。',
       input_schema: {
         type: 'object',
         properties: {
@@ -785,10 +786,12 @@ export function execTool(name: string, input: Record<string, unknown>, ctx: Tool
       const card = Object.keys(target.data).length
         ? JSON.stringify(target.data, null, 1)
         : '（无人设内容）'
+      // 人物「知道 / 不知道」：系统按正文自动整理的已知清单（带章号），写作时别让他未卜先知
+      const known = knowledgeText(lineId, target.id, store.KNOWLEDGE_CAP)
       return {
         ok: true,
         summary: `读人物「${target.name}」详情`,
-        data: `【${target.role || '人物'}${target.pinned ? '·钉选' : ''}】${target.name} (id=${target.id})${N}〔标签〕${target.tags.join('、') || '（无）'}${N}〔人设〕${N}${card}${N}〔当前状态〕${N}${JSON.stringify(target.state, null, 1)}${N}〔关系〕${rel || '（无）'}`
+        data: `【${target.role || '人物'}${target.pinned ? '·钉选' : ''}】${target.name} (id=${target.id})${N}〔标签〕${target.tags.join('、') || '（无）'}${N}〔人设〕${N}${card}${N}〔当前状态〕${N}${JSON.stringify(target.state, null, 1)}${N}〔关系〕${rel || '（无）'}${N}〔已知清单〕（系统按正文自动整理，以正文为准；不在这里的事他此刻还不知道，言行不能未卜先知）${N}${known || '（暂无记录）'}`
       }
     }
     case 'list_foreshadows': {
@@ -810,8 +813,9 @@ export function execTool(name: string, input: Record<string, unknown>, ctx: Tool
     case 'get_write_context': {
       const { book, lineId } = ctxLine(ctx)
       const data = writeContextOf(book, lineId)
-      // 本线还没有前情梗概（或落后于章）：后台补建/补跑一次，不动这次返回的内容
+      // 本线还没有前情梗概 / 事件时间线（或落后于章、或改过稿）：后台补建/补跑一次，不动这次返回的内容
       scheduleStoryRecap(lineId)
+      scheduleEventExtraction(lineId)
       return { ok: true, summary: '取写作上下文', data }
     }
     case 'search_project': {
@@ -1214,6 +1218,8 @@ export function execTool(name: string, input: Record<string, unknown>, ctx: Tool
       if (!removed) return { ok: false, summary: '删除失败', data: '删除失败' }
       // 前情梗概若盖到了被删的章已被一并删掉：立刻在后台按现有章重建，不等下一次取上下文
       scheduleStoryRecap(lineId)
+      // 被删章的事件随章删除；本线若还有没抽过事件的章，顺手在后台补上
+      scheduleEventExtraction(lineId)
       return {
         ok: true,
         summary: `撤回《${removed.title}》`,

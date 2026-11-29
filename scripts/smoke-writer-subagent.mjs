@@ -64,7 +64,7 @@ const NEW_TEXT = REWRITE_PARAS.join('\n\n')
 
 // ── 桩：按 system 身份行路由（后台记忆调用旁路应答；写手与主智能体各吃各的队列） ──
 
-/** 身份行定义在 src/main/agent/writer.ts 与 src/main/director/storyRecap.ts，改了要同步这里 */
+/** 身份行定义在 src/main/agent/writer.ts、src/main/director/storyRecap.ts 与 src/main/director/archive.ts，改了要同步这里 */
 const WRITER_MARK = '你是写作子智能体'
 const SIDE = [
   [
@@ -77,7 +77,22 @@ const SIDE = [
       timePlace: '退潮夜，外海。'
     })
   ],
-  ['你是章纪要维护员', JSON.stringify({ summary: '【改稿后】林岸借灯塔的暗门脱身。' })]
+  ['你是章纪要维护员', JSON.stringify({ summary: '【改稿后】林岸借灯塔的暗门脱身。' })],
+  // 章后抽事件时间线：原句出自 DRAFT_FIXED（系统核对原句确在正文里才落库）
+  [
+    '你是全书档案维护员',
+    JSON.stringify({
+      events: [
+        {
+          type: 'place',
+          characters: ['林岸', '老周'],
+          place: '灯塔暗门',
+          desc: '林岸随老周从灯塔暗门下到海蚀洞。',
+          evidence: '林岸没有接话，他听见塔外的脚步声已经到了门口'
+        }
+      ]
+    })
+  ]
 ]
 const queues = { main: [], writer: [] }
 const seen = []

@@ -8,6 +8,7 @@ import {
   emitJobProgress,
   emitMessageAppend
 } from './broadcast.js'
+import { noteRevisedForArchive, scheduleEventExtraction } from './director/archive.js'
 import { isQuotaError } from './director/callJson.js'
 import {
   applyRevisePlan,
@@ -380,8 +381,9 @@ async function runAgentChapterJob(
       })
       const b2 = getBook(job.bookId)
       if (b2) {
-        // 前情梗概后台合并（fire-and-forget：失败只记日志，绝不让写章任务受影响）
+        // 前情梗概后台合并 + 事件时间线后台抽取（都 fire-and-forget：失败只记日志，绝不让写章任务受影响）
         scheduleStoryRecap(job.lineId)
+        scheduleEventExtraction(job.lineId)
         const n = effectiveChapters(job.lineId).length
         if (n > 0 && n % 8 === 0) maybeQueueAudit(job.bookId, job.lineId)
       }
@@ -483,6 +485,8 @@ async function runReviseJob(job: Job, signal: AbortSignal): Promise<Job | null> 
   replaceChapterContent(revise.chapterId, clean)
   // 后台按新正文重写该章纪要，并把前情梗概里涉及本章的说法更正（fire-and-forget，失败只记日志）
   noteRevisedChapter(revise.chapterId)
+  // 事件时间线与人物所知同样按新正文重抽（fire-and-forget）
+  noteRevisedForArchive(revise.chapterId)
   note(job.id, 'revised', `《${chapter.title}》已按指令改好`)
   return finishJob(job.id, {
     state: 'done',

@@ -7,6 +7,7 @@ import type {
   SampleInfo,
   ToolDef
 } from '../../shared/types.js'
+import { noteRevisedForArchive } from '../director/archive.js'
 import { callJson, callRaw, isAbortError, StepError } from '../director/callJson.js'
 import {
   bookBasics,
@@ -1002,6 +1003,8 @@ ${rows}
           store.replaceChapterContent(chapterId, clean)
           // 后台按新正文重写该章纪要，并把前情梗概里涉及本章的说法更正（fire-and-forget，失败只记日志）
           noteRevisedChapter(chapterId)
+          // 事件时间线与人物所知同样按新正文重抽（fire-and-forget）
+          noteRevisedForArchive(chapterId)
           const missed = applied.total - applied.applied
           return {
             ok: true,
@@ -1072,6 +1075,7 @@ ${rows}
           throwIfAborted()
           store.replaceChapterContent(chapterId, clean)
           noteRevisedChapter(chapterId)
+          noteRevisedForArchive(chapterId)
           return {
             ok: true,
             summary: `重写《${chapter.title}》`,

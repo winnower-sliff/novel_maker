@@ -2,7 +2,7 @@
  * M3 联调 LLM stub（独立进程，端口 3923）：队列 = 开书引导 4 轮 + 写作循环 5 步。
  * 用法：node scripts/smoke-m3-stub.mjs
  * 每收到一次 /v1/chat/completions 弹出下一个预设；队列空了回空 JSON。
- * 后台记忆调用（前情梗概合并 / 改稿后重写章纪要）与主链路并发到达，走旁路应答、不吃队列（见 SIDE_ROUTES）。
+ * 后台记忆调用（前情梗概合并 / 改稿后重写章纪要 / 章后抽事件时间线）与主链路并发到达，走旁路应答、不吃队列（见 SIDE_ROUTES）。
  * 子智能体（写作子智能体 / 只读调查员）按 system 身份行路由到各自的队列，不吃主队列（见 SUB_QUEUES）。
  */
 import { appendFileSync } from 'node:fs'
@@ -526,9 +526,9 @@ const FINAL_QUEUE = process.env.AGENT_MODE ? AGENT_QUEUE : QUEUE
 let served = 0
 // 可选钩子（默认关闭，不影响其它冒烟）：STUB_DUMP=把每个请求体追加到文件；STUB_FAIL_TIMES=让第 N 次请求返回 500
 const failTimes = (process.env.STUB_FAIL_TIMES ?? '').split(',').filter(Boolean).map(Number)
-// 旁路：后台记忆调用（章后合并前情梗概 / 改稿后重写章纪要）与 agent 主链路并发到达，
+// 旁路：后台记忆调用（章后合并前情梗概 / 改稿后重写章纪要 / 章后抽事件时间线）与 agent 主链路并发到达，
 // 不能吃队列——按系统提示首行的身份直接应答，不占队列、不计调用序号。
-// 身份行定义在 src/main/director/storyRecap.ts，改了要同步这里。
+// 身份行定义在 src/main/director/storyRecap.ts 与 src/main/director/archive.ts，改了要同步这里。
 const SIDE_ROUTES = [
   {
     mark: '你是前情梗概维护员',
@@ -545,6 +545,21 @@ const SIDE_ROUTES = [
     // 与队列里 commit_chapter 的纪要故意不同：冒烟靠「纪要变了」判断改稿后确实刷新了
     text: JSON.stringify({
       summary: '【改稿后】林岸借码头异响脱身，藏进蔗糖筐随船离港；老船工下舱点破悬赏。'
+    })
+  },
+  {
+    // 原句出自 DRAFT（去掉负向词后仍逐字在正文里）：系统核对原句确在正文里才落库
+    mark: '你是全书档案维护员',
+    text: JSON.stringify({
+      events: [
+        {
+          type: 'place',
+          characters: ['林岸'],
+          place: '雾津港七号泊位',
+          desc: '林岸半夜藏身七号泊位的缆桩后。',
+          evidence: '林岸蹲在七号泊位的缆桩后面，把断刀往怀里又拢了拢。'
+        }
+      ]
     })
   }
 ]
