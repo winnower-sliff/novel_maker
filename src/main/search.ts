@@ -33,29 +33,51 @@ export interface SearchOptions {
 }
 
 /**
- * 称呼展开：查询里点名了某个人物（本名或别称逐字出现），就把他在正文里的其余称呼一起按原样找。
- * name = 人物表里的本名；term = 拿去正文里找的字样；ownName = term 就是本名（查询里用的是别称）。
+ * 称呼展开：查询里点名了某个人物（本名或别称），就把他在正文里的其余称呼一起按原样找。
+ * name = 人物表里的本名；term = 拿去正文里找的字样；ownName = term 就是本名（查询里用的是别称）；
+ * longer = 同一个人物更长的、包含 term 的称呼——term 嵌在它们里面的出现不算「用了 term 这个称呼」。
  */
 interface NameExpansion {
   name: string
   term: string
   ownName: boolean
+  longer: string[]
+}
+
+/** 占位符：与被替换的称呼等长，原文字符串里的位置才对得上 */
+const MASK = '\u0000'
+
+/**
+ * 文本里第一次「用 term 这个称呼」提到人物的位置（没有 = -1）。
+ * 嵌在他另一个更长称呼里的出现不算：正文写「柳三娘」时，不能说这一段以『三娘』称呼。
+ */
+function termAt(text: string, x: Pick<NameExpansion, 'term' | 'longer'>): number {
+  if (!text.includes(x.term)) return -1
+  let masked = text
+  for (const longer of x.longer) masked = masked.replaceAll(longer, MASK.repeat(longer.length))
+  return masked.indexOf(x.term)
 }
 
 /**
  * 一个别称被几个人物占用时各自都算（不强行判归属）；同一个字样只展开一次，归给先匹配到的人物。
- * 查询里已经出现的字样不再展开（按原样那一遍已经找过）。
+ * 查询里已经用来点名这个人的称呼不再展开，其余称呼（包括本名）都拿去找。
  */
 function aliasExpansion(characters: Character[], query: string): NameExpansion[] {
   const out: NameExpansion[] = []
   const seen = new Set<string>()
   for (const c of characters) {
     const names = store.callNamesOf(c)
-    if (!names.some((n) => query.includes(n))) continue
+    const entry = (term: string): NameExpansion => ({
+      name: c.name,
+      term,
+      ownName: term === c.name,
+      longer: names.filter((n) => n !== term && n.includes(term))
+    })
+    if (!names.some((n) => termAt(query, entry(n)) >= 0)) continue
     for (const term of names) {
-      if (query.includes(term) || seen.has(term)) continue
+      if (termAt(query, entry(term)) >= 0 || seen.has(term)) continue
       seen.add(term)
-      out.push({ name: c.name, term, ownName: term === c.name })
+      out.push(entry(term))
     }
   }
   return out
@@ -145,7 +167,7 @@ function hitDocs<T extends MemDoc>(
       exact.push({ doc })
       continue
     }
-    const called = expand.find((x) => doc.text.includes(x.term))
+    const called = expand.find((x) => termAt(doc.text, x) >= 0)
     if (called) exact.push({ doc, called })
   }
   if (!tokens.length) return { exact, fuzzy: [] }
@@ -178,16 +200,22 @@ function contentHits(
     const taken = new Set(exact.map((h) => h.chapterId))
     for (const { c, pos } of chapters) {
       if (taken.has(c.id)) continue
-      const called = expand.find((x) => c.content.includes(x.term))
-      if (called)
-        aliased.push({
-          chapterId: c.id,
-          pos,
-          passage: passageAt(c, c.content.indexOf(called.term)),
-          exact: true,
-          score: 0,
-          called
-        })
+      let called: NameExpansion | undefined
+      for (const x of expand) {
+        const at = termAt(c.content, x)
+        if (at >= 0) {
+          called = x
+          aliased.push({
+            chapterId: c.id,
+            pos,
+            passage: passageAt(c, at),
+            exact: true,
+            score: 0,
+            called
+          })
+          break
+        }
+      }
     }
   }
   if (!tokens.length) return [...exact, ...aliased]
