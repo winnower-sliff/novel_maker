@@ -2,7 +2,6 @@ import type { Card, Chapter, Character, StoryEvent } from '../shared/types.js'
 import {
   ensureIndex,
   excerpt,
-  ftsAvailable,
   type MemDoc,
   matchPassages,
   type PassageHit,
@@ -467,7 +466,8 @@ export interface RelatedMemory {
 }
 
 /**
- * 相关前情：从任务简报里认出人物与关键词，查事件时间线与全文索引，取最相关的事件与原文摘句。
+ * 相关前情：从任务简报里认出人物（本名或别称）与关键词，查事件时间线，取最相关的事件与原文摘句。
+ * 原文摘句只取人物 × 关键词同段共现的段落（没有人物时至少 2 个关键词），不够就少给甚至不给。
  * 没有简报文本（导演的通用简报）时只带最近几条事件。全是系统自动整理的参考材料，细节以正文为准。
  */
 export function pickRelated(lineId: string, focus: string, chapters: Chapter[]): RelatedMemory {
@@ -525,29 +525,28 @@ export function pickRelated(lineId: string, focus: string, chapters: Chapter[]):
     .slice(0, RELATED_EVENTS)
     .map((x) => ({ pos: posOf.get(x.e.chapterId) ?? 0, event: x.e }))
 
-  // 原文摘句：有人物时查「人物（任一称呼）× 关键词」同时出现的段落，没有人物时查关键词同时出现的段落
+  // 原文摘句只取「简报里的人物（任一称呼）× 简报关键词」同一段里都出现的段落；没有人物时至少 2 个关键词同段。
+  // 只按人物兜底的段落不要（真实模型抽查里出过「沈青梧没往码头去」这种只有人、没有事的段落）；
+  // 一条都不够就少给甚至不给，不硬凑。逐段按字面核对，不走 FTS：有没有 FTS5 结果都一样，
+  // 分词命中分不清「码头」是关键词还是别的词的一部分。
   const wanted = keywords.map((k) => k.word)
-  const groups = allNames.length ? allNames.flatMap((n) => wanted.map((k) => [n, k])) : [wanted]
-  const candidates = new Map<string, { ref: string; text: string }>()
-  if (ftsAvailable() && wanted.length) {
-    ensureIndex()
-    for (const terms of groups) {
-      if (!terms.length) continue
-      for (const h of matchPassages(terms, true, 12))
-        if (posOf.has(h.ref) && !candidates.has(`${h.ref}:${h.pos}`))
-          candidates.set(`${h.ref}:${h.pos}`, { ref: h.ref, text: h.text })
-    }
-  } else {
+  const hasPerson = (text: string): boolean =>
+    castNames.some((n) => n.some((x) => text.includes(x)))
+  const keywordCount = (text: string): number =>
+    keywords.filter((k) => text.includes(k.word)).length
+  const qualifies = (text: string): boolean =>
+    castNames.length ? hasPerson(text) && keywordCount(text) >= 1 : keywordCount(text) >= 2
+  const candidates: Array<{ ref: string; text: string; s: number }> = []
+  if (wanted.length && (castNames.length || wanted.length >= 2))
     for (const c of chapters) {
-      if (!groups.some((g) => g.every((t) => c.content.includes(t)))) continue
+      // 先按整章粗筛，再逐段核对（千章的书每轮重建简报都要跑一遍，别白切段落）
+      if (!qualifies(c.content)) continue
       for (const p of passages(c.content))
-        candidates.set(`${c.id}:${p.start}`, { ref: c.id, text: p.text })
+        if (qualifies(p.text)) candidates.push({ ref: c.id, text: p.text, s: score(p.text) })
     }
-  }
-  const excerptHits = [...candidates.values()]
-    .map((p) => ({ ...p, s: score(p.text) }))
-    .filter((p) => p.s >= 2)
-    .sort((a, b) => b.s - a.s || (posOf.get(b.ref) ?? 0) - (posOf.get(a.ref) ?? 0))
+  const excerptHits = candidates.sort(
+    (a, b) => b.s - a.s || (posOf.get(b.ref) ?? 0) - (posOf.get(a.ref) ?? 0)
+  )
   const used = new Set<string>()
   const excerpts: RelatedMemory['excerpts'] = []
   for (const h of excerptHits) {
@@ -557,7 +556,7 @@ export function pickRelated(lineId: string, focus: string, chapters: Chapter[]):
     excerpts.push({
       pos: posOf.get(h.ref) ?? 0,
       title: chapters.find((c) => c.id === h.ref)?.title ?? '',
-      text: excerpt(h.text, [...allNames, ...wanted], 40, 80)
+      text: excerpt(h.text, [...wanted, ...allNames], 40, 80)
     })
   }
   return { events: picked, excerpts }
