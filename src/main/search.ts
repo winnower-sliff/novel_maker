@@ -20,6 +20,8 @@ import * as store from './store.js'
  * - 短词（不足 3 字，或分词后为空）只走原样命中（LIKE 兜底）。
  * - 只在纪要或标题里命中的，写明「正文里没有，以正文为准」——纪要是事后概括，用词可能与正文不同；
  *   不点破的话，模型会带着关键词去 read_chapter，扑空后以为两个工具互相矛盾。
+ * - 按人名查时连同别称一起找（正文写「船娘」，按本名「柳三娘」也查得到那场戏，反过来一样）；
+ *   靠别称 / 本名才命中的行标明「该段以『船娘』称呼」。别称是系统按正文自动整理的参考，仍以正文为准。
  */
 
 export type SearchScope = 'chapters' | 'cards' | 'characters' | 'foreshadows' | 'events'
@@ -29,6 +31,40 @@ export interface SearchOptions {
   scope?: SearchScope
   /** 强制不用 FTS5 索引（LIKE + 内存打分）：本机 SQLite 不带 FTS5 时自动走这条路，冒烟用它验证兜底 */
   scan?: boolean
+}
+
+/**
+ * 称呼展开：查询里点名了某个人物（本名或别称逐字出现），就把他在正文里的其余称呼一起按原样找。
+ * name = 人物表里的本名；term = 拿去正文里找的字样；ownName = term 就是本名（查询里用的是别称）。
+ */
+interface NameExpansion {
+  name: string
+  term: string
+  ownName: boolean
+}
+
+/**
+ * 一个别称被几个人物占用时各自都算（不强行判归属）；同一个字样只展开一次，归给先匹配到的人物。
+ * 查询里已经出现的字样不再展开（按原样那一遍已经找过）。
+ */
+function aliasExpansion(characters: Character[], query: string): NameExpansion[] {
+  const out: NameExpansion[] = []
+  const seen = new Set<string>()
+  for (const c of characters) {
+    const names = store.callNamesOf(c)
+    if (!names.some((n) => query.includes(n))) continue
+    for (const term of names) {
+      if (query.includes(term) || seen.has(term)) continue
+      seen.add(term)
+      out.push({ name: c.name, term, ownName: term === c.name })
+    }
+  }
+  return out
+}
+
+/** 靠别称（或本名）才命中的行后面的标注 */
+function calledNote(x: NameExpansion | undefined, unit: string): string {
+  return x ? `（该${unit}以${x.ownName ? '本名' : ''}『${x.term}』称呼）` : ''
 }
 
 const N = '\n'
@@ -76,7 +112,7 @@ function characterText(c: Character): string {
     .map(([k, v]) => `${k}：${typeof v === 'string' ? v : JSON.stringify(v)}`)
     .join('；')
   return [
-    `${c.name}${c.role ? `（${c.role}）` : ''}`,
+    `${c.name}${c.role ? `（${c.role}）` : ''}${c.aliases.length ? `（又称：${c.aliases.join('、')}）` : ''}`,
     c.tags.join('、'),
     stringValues(c.data).join('；'),
     field('状态', state),
@@ -97,43 +133,67 @@ function eventText(e: StoryEvent): string {
     .join('｜')
 }
 
-/** 短文本板块的命中：原样命中在前，分词命中在后 */
+/** 短文本板块的命中：原样命中在前（含靠称呼展开命中的，记下用的是哪个称呼），分词命中在后 */
 function hitDocs<T extends MemDoc>(
   docs: T[],
   query: string,
-  tokens: string[]
-): { exact: T[]; fuzzy: T[] } {
-  const exact = docs.filter((d) => d.text.includes(query))
+  tokens: string[],
+  expand: NameExpansion[] = []
+): { exact: Array<{ doc: T; called?: NameExpansion }>; fuzzy: T[] } {
+  const exact: Array<{ doc: T; called?: NameExpansion }> = []
+  for (const doc of docs) {
+    if (doc.text.includes(query)) {
+      exact.push({ doc })
+      continue
+    }
+    const called = expand.find((x) => doc.text.includes(x.term))
+    if (called) exact.push({ doc, called })
+  }
   if (!tokens.length) return { exact, fuzzy: [] }
   let fuzzy = rankInMemory(docs, tokens, true)
   if (!fuzzy.length && tokens.length > 1) fuzzy = rankInMemory(docs, tokens, false)
-  const seen = new Set(exact.map((d) => d.ref))
+  const seen = new Set(exact.map((h) => h.doc.ref))
   return { exact, fuzzy: fuzzy.filter((h) => !seen.has(h.doc.ref)).map((h) => h.doc) }
 }
 
-/** 正文命中：原样子串在前（按章序），分词命中在后（按相关度）；每章只留最相关的一段 */
+/** 正文命中：原样子串在前（按章序），靠称呼展开的紧随其后（按章序），分词命中在后（按相关度）；每章只留最相关的一段 */
 function contentHits(
   query: string,
   tokens: string[],
   chapters: ChapterAt[],
-  scan: boolean
+  scan: boolean,
+  expand: NameExpansion[] = []
 ): ContentHit[] {
+  const passageAt = (c: Chapter, at: number): string => {
+    const p = passages(c.content).find((x) => at >= x.start && at < x.start + x.text.length)
+    return p?.text ?? c.content.slice(at, at + 160)
+  }
   const exact: ContentHit[] = []
   for (const { c, pos } of chapters) {
     const at = c.content.indexOf(query)
     if (at < 0) continue
-    const p = passages(c.content).find((x) => at >= x.start && at < x.start + x.text.length)
-    exact.push({
-      chapterId: c.id,
-      pos,
-      passage: p?.text ?? c.content.slice(at, at + 160),
-      exact: true,
-      score: 0
-    })
+    exact.push({ chapterId: c.id, pos, passage: passageAt(c, at), exact: true, score: 0 })
   }
-  if (!tokens.length) return exact
+  const aliased: ContentHit[] = []
+  if (expand.length) {
+    const taken = new Set(exact.map((h) => h.chapterId))
+    for (const { c, pos } of chapters) {
+      if (taken.has(c.id)) continue
+      const called = expand.find((x) => c.content.includes(x.term))
+      if (called)
+        aliased.push({
+          chapterId: c.id,
+          pos,
+          passage: passageAt(c, c.content.indexOf(called.term)),
+          exact: true,
+          score: 0,
+          called
+        })
+    }
+  }
+  if (!tokens.length) return [...exact, ...aliased]
 
-  const exactIds = new Set(exact.map((h) => h.chapterId))
+  const exactIds = new Set([...exact, ...aliased].map((h) => h.chapterId))
   const posOf = new Map(chapters.map(({ c, pos }) => [c.id, pos]))
   const fuzzy: ContentHit[] = []
   if (!scan) {
@@ -178,7 +238,7 @@ function contentHits(
     fuzzy.push(...best.values())
   }
   fuzzy.sort((a, b) => b.score - a.score)
-  return [...exact, ...fuzzy]
+  return [...exact, ...aliased, ...fuzzy]
 }
 
 interface ContentHit {
@@ -187,6 +247,8 @@ interface ContentHit {
   passage: string
   exact: boolean
   score: number
+  /** 靠称呼展开（而不是查询本身）命中的：记下用的是哪个称呼 */
+  called?: NameExpansion
 }
 
 /** pos = 在本线有效章序列里的序号（从 1 起） */
@@ -220,23 +282,32 @@ export function searchProject(lineId: string, q: string, opts: SearchOptions = {
   const tokens = [...new Set(tokenize(query))]
   // 短词（人名多是两个字）分不出有意义的词，原样子串反而最准
   const words = query.length < SHORT_QUERY || !tokens.length ? [] : tokens
+  const characters = store.listCharacters(lineId)
+  // 查询里点了名的人物：连同他在正文里的其他称呼一起按原样找
+  const expand = aliasExpansion(characters, query)
   const chapters: ChapterAt[] = store.effectiveChapters(lineId).map((c, i) => ({ c, pos: i + 1 }))
   const posOf = new Map(chapters.map(({ c, pos }) => [c.id, pos]))
   const titleOf = new Map(chapters.map(({ c }) => [c.id, c.title]))
-  const terms = [query, ...words]
+  const terms = [query, ...words, ...expand.map((x) => x.term)]
   const rows: string[] = []
   const notes: string[] = []
 
   // 正文
-  const hits = want('chapters') ? contentHits(query, words, chapters, opts.scan === true) : []
+  const hits = want('chapters')
+    ? contentHits(query, words, chapters, opts.scan === true, expand)
+    : []
   const contentIds = new Set(hits.map((h) => h.chapterId))
   for (const h of hits.slice(0, CAP.content))
     rows.push(
-      `[正文] 第${h.pos}章《${titleOf.get(h.chapterId) ?? ''}》(id=${h.chapterId})：${excerpt(h.passage, terms, 30, 90)}`
+      `[正文] 第${h.pos}章《${titleOf.get(h.chapterId) ?? ''}》(id=${h.chapterId})：${excerpt(h.passage, terms, 30, 90)}${calledNote(h.called, '段')}`
     )
   if (hits.length > CAP.content)
     notes.push(
       `（正文共 ${hits.length} 章命中，只列了最靠前 / 最相关的 ${CAP.content} 章；要看后面的请换更具体的词）`
+    )
+  if (hits.length && !hits.some((h) => !h.called && h.exact))
+    notes.push(
+      `注意：「${query}」在全部章节的正文里都没有原样出现；标了「该段以『…』称呼」的行，是按同一个人物的其他称呼找到的，以正文为准。`
     )
 
   // 标题 / 纪要：本章正文也命中的不再重复列；只在标题 / 纪要里的要点名「正文里没有」
@@ -246,7 +317,8 @@ export function searchProject(lineId: string, q: string, opts: SearchOptions = {
         .filter(({ c }) => !contentIds.has(c.id))
         .map(({ c, pos }) => ({ ref: c.id, text: c.title, pos, title: c.title })),
       query,
-      words
+      words,
+      expand
     )
     const summary = hitDocs(
       chapters
@@ -259,17 +331,21 @@ export function searchProject(lineId: string, q: string, opts: SearchOptions = {
           summary: c.summary
         })),
       query,
-      words
+      words,
+      expand
     )
-    const titleHits = [...title.exact, ...title.fuzzy]
-    const summaryHits = [...summary.exact, ...summary.fuzzy]
-    for (const d of titleHits.slice(0, CAP.title))
+    const titleHits = [...title.exact, ...title.fuzzy.map((doc) => ({ doc, called: undefined }))]
+    const summaryHits = [
+      ...summary.exact,
+      ...summary.fuzzy.map((doc) => ({ doc, called: undefined }))
+    ]
+    for (const { doc: d, called } of titleHits.slice(0, CAP.title))
       rows.push(
-        `[标题] 第${d.pos}章《${d.title}》(id=${d.ref})：只在标题里，本章正文里没有「${query}」，以正文为准`
+        `[标题] 第${d.pos}章《${d.title}》(id=${d.ref})：只在标题里，本章正文里没有「${query}」，以正文为准${calledNote(called, '标题')}`
       )
-    for (const d of summaryHits.slice(0, CAP.summary))
+    for (const { doc: d, called } of summaryHits.slice(0, CAP.summary))
       rows.push(
-        `[纪要] 第${d.pos}章《${d.title}》(id=${d.ref})：${excerpt(d.summary, terms)}（只在纪要里，本章正文里没有「${query}」；纪要是事后概括，用词可能与正文不同，以正文为准）`
+        `[纪要] 第${d.pos}章《${d.title}》(id=${d.ref})：${excerpt(d.summary, terms)}（只在纪要里，本章正文里没有「${query}」；纪要是事后概括，用词可能与正文不同，以正文为准）${calledNote(called, '纪要')}`
       )
     if (!hits.length && (titleHits.length || summaryHits.length))
       notes.push(
@@ -282,22 +358,30 @@ export function searchProject(lineId: string, q: string, opts: SearchOptions = {
     const { exact, fuzzy } = hitDocs(
       store.listCards(lineId).map((card) => ({ ref: card.id, text: cardText(card), card })),
       query,
-      words
+      words,
+      expand
     )
-    for (const d of [...exact, ...fuzzy].slice(0, CAP.card))
-      rows.push(`[设定卡] ${d.card.title} (id=${d.card.id})：${excerpt(d.text, terms, 20, 80)}`)
+    const all = [...exact, ...fuzzy.map((doc) => ({ doc, called: undefined }))]
+    for (const { doc: d, called } of all.slice(0, CAP.card))
+      rows.push(
+        `[设定卡] ${d.card.title} (id=${d.card.id})：${excerpt(d.text, terms, 20, 80)}${calledNote(called, '卡')}`
+      )
   }
   if (want('characters')) {
     const { exact, fuzzy } = hitDocs(
-      store
-        .listCharacters(lineId)
-        .map((character) => ({ ref: character.id, text: characterText(character), character })),
+      characters.map((character) => ({
+        ref: character.id,
+        text: characterText(character),
+        character
+      })),
       query,
-      words
+      words,
+      expand
     )
-    for (const d of [...exact, ...fuzzy].slice(0, CAP.character))
+    const all = [...exact, ...fuzzy.map((doc) => ({ doc, called: undefined }))]
+    for (const { doc: d } of all.slice(0, CAP.character))
       rows.push(
-        `[人物] ${d.character.name} (id=${d.character.id})：${excerpt(d.text, terms, 20, 80)}`
+        `[人物] ${d.character.name}${d.character.aliases.length ? `（又称：${d.character.aliases.join('、')}）` : ''} (id=${d.character.id})：${excerpt(d.text, terms, 20, 80)}`
       )
   }
   if (want('foreshadows')) {
@@ -308,11 +392,13 @@ export function searchProject(lineId: string, q: string, opts: SearchOptions = {
         foreshadow
       })),
       query,
-      words
+      words,
+      expand
     )
-    for (const d of [...exact, ...fuzzy].slice(0, CAP.foreshadow))
+    const all = [...exact, ...fuzzy.map((doc) => ({ doc, called: undefined }))]
+    for (const { doc: d, called } of all.slice(0, CAP.foreshadow))
       rows.push(
-        `[伏笔] ${d.foreshadow.title} (id=${d.foreshadow.id})：${excerpt(d.text, terms, 0, 80)}`
+        `[伏笔] ${d.foreshadow.title} (id=${d.foreshadow.id})：${excerpt(d.text, terms, 0, 80)}${calledNote(called, '条')}`
       )
   }
 
@@ -325,21 +411,28 @@ export function searchProject(lineId: string, q: string, opts: SearchOptions = {
         event
       })),
       query,
-      words
+      words,
+      expand
     )
     const byChapter = [...exact].sort(
-      (a, b) => (posOf.get(a.event.chapterId) ?? 0) - (posOf.get(b.event.chapterId) ?? 0)
+      (a, b) => (posOf.get(a.doc.event.chapterId) ?? 0) - (posOf.get(b.doc.event.chapterId) ?? 0)
     )
-    for (const d of [...byChapter, ...fuzzy].slice(0, CAP.event))
+    const all = [...byChapter, ...fuzzy.map((doc) => ({ doc, called: undefined }))]
+    for (const { doc: d, called } of all.slice(0, CAP.event))
       rows.push(
         `[事件] 第${posOf.get(d.event.chapterId) ?? '?'}章〔${EVENT_KIND_LABEL[d.event.kind]}〕${
           d.event.description
-        }${eventMeta(d.event)} 原句：「${excerpt(d.event.evidence, terms, 0, 120)}」`
+        }${eventMeta(d.event)} 原句：「${excerpt(d.event.evidence, terms, 0, 120)}」${calledNote(called, '条')}`
       )
   }
 
+  const expandNote = expand.length
+    ? `；连同称呼一起找：${expand
+        .map((x) => (x.ownName ? `本名${x.name}` : `${x.term}（=${x.name}）`))
+        .join('、')}`
+    : ''
   const head = `检索「${query}」${
-    words.length ? `（分词：${words.join(' ')}）` : '（短词，按原样匹配）'
+    words.length ? `（分词：${words.join(' ')}${expandNote}）` : `（短词，按原样匹配${expandNote}）`
   }，共 ${rows.length} 条：`
   const data = rows.length
     ? [head, ...rows, ...notes].join(N)
@@ -388,10 +481,14 @@ export function pickRelated(lineId: string, focus: string, chapters: Chapter[]):
       excerpts: []
     }
 
+  // 出场人物按全部称呼认：简报里写「船娘」也算点名了柳三娘（别称由抽事件时按正文记下）
   const cast = store
     .listCharacters(lineId)
-    .filter((c) => c.name.length >= 2 && focus.includes(c.name))
+    .filter((c) => store.callNamesOf(c).some((n) => focus.includes(n)))
     .slice(0, MAX_CAST)
+  // 每个出场人物在正文里的全部称呼（本名 + 别称）：事件与摘句按任一称呼认他
+  const castNames = cast.map((c) => store.callNamesOf(c))
+  const allNames = castNames.flat()
   // 关键词分两档：书里已有名目的（设定卡标题 / 标签、伏笔标题、事件地点）优先，其余的备选
   const named = new Set(
     [
@@ -410,17 +507,16 @@ export function pickRelated(lineId: string, focus: string, chapters: Chapter[]):
       if (keywords.length >= MAX_KEYWORDS) break
       if (named.has(w) !== namedFirst || w.length < 2 || seen.has(w)) continue
       if (INSTRUCTION_WORDS.has(w)) continue
-      if (cast.some((c) => c.name.includes(w) || w.includes(c.name))) continue
+      if (allNames.some((n) => n.includes(w) || w.includes(n))) continue
       seen.add(w)
       keywords.push({ word: w, weight: named.has(w) ? 2 : 1 })
     }
   }
   collect(true)
   collect(false)
-  const castNames = cast.map((c) => c.name)
   const score = (text: string): number =>
     keywords.reduce((s, k) => s + (text.includes(k.word) ? k.weight : 0), 0) +
-    castNames.reduce((s, n) => s + (text.includes(n) ? 3 : 0), 0)
+    castNames.reduce((s, names) => s + (names.some((n) => text.includes(n)) ? 3 : 0), 0)
 
   const picked = events
     .map((e) => ({ e, s: score(`${e.description} ${e.characters.join(' ')} ${e.place}`) }))
@@ -429,9 +525,9 @@ export function pickRelated(lineId: string, focus: string, chapters: Chapter[]):
     .slice(0, RELATED_EVENTS)
     .map((x) => ({ pos: posOf.get(x.e.chapterId) ?? 0, event: x.e }))
 
-  // 原文摘句：有人物时查「人物 × 关键词」同时出现的段落，没有人物时查关键词同时出现的段落
+  // 原文摘句：有人物时查「人物（任一称呼）× 关键词」同时出现的段落，没有人物时查关键词同时出现的段落
   const wanted = keywords.map((k) => k.word)
-  const groups = castNames.length ? castNames.flatMap((n) => wanted.map((k) => [n, k])) : [wanted]
+  const groups = allNames.length ? allNames.flatMap((n) => wanted.map((k) => [n, k])) : [wanted]
   const candidates = new Map<string, { ref: string; text: string }>()
   if (ftsAvailable() && wanted.length) {
     ensureIndex()
@@ -461,7 +557,7 @@ export function pickRelated(lineId: string, focus: string, chapters: Chapter[]):
     excerpts.push({
       pos: posOf.get(h.ref) ?? 0,
       title: chapters.find((c) => c.id === h.ref)?.title ?? '',
-      text: excerpt(h.text, [...castNames, ...wanted], 40, 80)
+      text: excerpt(h.text, [...allNames, ...wanted], 40, 80)
     })
   }
   return { events: picked, excerpts }

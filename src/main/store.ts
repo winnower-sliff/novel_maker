@@ -773,9 +773,10 @@ export function listCharacters(lineId: string, opts?: { q?: string }): Character
   let sql = 'SELECT * FROM characters WHERE line_id = ?'
   const vals: SQLInputValue[] = [lineId]
   if (opts?.q) {
-    sql += ' AND (name LIKE ? OR role LIKE ? OR data LIKE ?)'
+    // 别称也能搜到人：正文里叫「船娘」，作者按这个叫法查人物表
+    sql += ' AND (name LIKE ? OR role LIKE ? OR data LIKE ? OR aliases LIKE ?)'
     const like = `%${opts.q}%`
-    vals.push(like, like, like)
+    vals.push(like, like, like, like)
   }
   sql += ' ORDER BY pinned DESC, updated_at DESC'
   return (db.prepare(sql).all(...vals) as Record<string, unknown>[]).map(rowToCharacter)
@@ -784,6 +785,19 @@ export function listCharacters(lineId: string, opts?: { q?: string }): Character
 export function getCharacter(id: string): Character | null {
   const r = getDb().prepare('SELECT * FROM characters WHERE id = ?').get(id)
   return r ? rowToCharacter(r) : null
+}
+
+/**
+ * 一个人物在正文里的全部称呼：本名在前、别称在后。不足 2 字的不算——单字（她 / 老）拿来匹配满篇都是。
+ * 检索、写作简报认人、已知清单补问都按这份名单：正文写「船娘」也算提到了柳三娘。
+ */
+export function callNamesOf(c: Character): string[] {
+  return [c.name, ...c.aliases].filter((n) => n.length >= 2)
+}
+
+/** 文本是否提到这个人物（本名或任一别称逐字出现） */
+export function mentionsCharacter(text: string, c: Character): boolean {
+  return callNamesOf(c).some((n) => text.includes(n))
 }
 
 export interface CharacterInput {
