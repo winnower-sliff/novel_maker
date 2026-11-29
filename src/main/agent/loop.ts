@@ -7,6 +7,7 @@ import type {
   SampleInfo,
   ToolDef
 } from '../../shared/types.js'
+import { noteRevisedForArchive } from '../director/archive.js'
 import { callJson, callRaw, isAbortError, StepError } from '../director/callJson.js'
 import {
   bookBasics,
@@ -412,7 +413,7 @@ function agentSystem(book: Book, lineId: string, mode: 'chapter' | 'free'): stri
       ? `
 
 ## 写章任务纪律（当前处于写章流程；走向由作者在聊天里给出或由你自主拟定）
-1. 先 get_write_context 拿上下文（钉选设定/前情梗概/伏笔/人物现状/近章），定本章走向。${book.sampleSources.length ? '需要找语感可用 read_sample 按本章要素检索一段范文（派写手时系统也会自动检索一段带给写手）。' : ''}
+1. 先 get_write_context 拿上下文（钉选设定/前情梗概/伏笔/人物现状/最近事件/近章），定本章走向。${book.sampleSources.length ? '需要找语感可用 read_sample 按本章要素检索一段范文（派写手时系统也会自动检索一段带给写手）。' : ''}
 2. 写任务简报，调 write_chapter_draft 派写作子智能体：简报 60-4000 字，写清本章要发生什么、出场人物与各自要点、要埋/收的伏笔、基调与节奏、想模仿的句子与要避免的；带上章题。写手带着记忆简报自己查人设/设定/前文/范文，分段交稿，自检不过会被退回自己改。你拿到的只有章题/字数/自检报告/纪要与沉淀线索，不回灌全文——要核对细节用 read_last_draft。
 3. 回执的自检报告仍有 major、或走向写偏了：先 read_last_draft 看一眼再定。写手自检不过会被退回自己改，只在需要整章重来时再派一次 write_chapter_draft；自检退回两轮仍 major 的字数/接缝问题，若你判断无法两全→commit 前在 finish 里说明，或与作者商量（作者接受瑕疵）。
 4. commit_chapter（纪要可省略，缺省用回执里的纪要）后立即做沉淀，evidence 照抄回执里的原句：新设定 save_card、人物动向 patch_character_state、伏笔三态 save_foreshadow。save_card / save_foreshadow 必须附 evidence（本章正文里连续的一句原话，逐字照抄）——系统会核对原句确在正文里，对不上会退回让你重提；正文里没有写到的不许存；回执里标明「已丢弃」的线索不要照抄，先 read_last_draft 找到正确原句。这是纪律，不许跳过。
@@ -1002,6 +1003,8 @@ ${rows}
           store.replaceChapterContent(chapterId, clean)
           // 后台按新正文重写该章纪要，并把前情梗概里涉及本章的说法更正（fire-and-forget，失败只记日志）
           noteRevisedChapter(chapterId)
+          // 事件时间线与人物所知同样按新正文重抽（fire-and-forget）
+          noteRevisedForArchive(chapterId)
           const missed = applied.total - applied.applied
           return {
             ok: true,
@@ -1072,6 +1075,7 @@ ${rows}
           throwIfAborted()
           store.replaceChapterContent(chapterId, clean)
           noteRevisedChapter(chapterId)
+          noteRevisedForArchive(chapterId)
           return {
             ok: true,
             summary: `重写《${chapter.title}》`,

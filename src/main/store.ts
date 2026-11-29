@@ -9,6 +9,7 @@ import type {
   Character,
   CharacterState,
   ChatMessageRow,
+  EventKind,
   Foreshadow,
   ForeshadowStatus,
   Job,
@@ -16,13 +17,16 @@ import type {
   JobPayload,
   JobState,
   JobStep,
+  KnowledgeItem,
   MemoryBlock,
   MemoryKind,
   SampleInfo,
+  StoryEvent,
   StoryLine
 } from '../shared/types.js'
 import { getDb, snapshotDb } from './db.js'
 import { parseSampleSections } from './sampleParse.js'
+import { indexChapterContent, unindexChapter } from './searchIndex.js'
 
 /** 行→对象映射（snake_case 列 ↔ camelCase 字段） */
 
@@ -140,6 +144,32 @@ function rowToMemory(r: Record<string, unknown>): MemoryBlock {
     content: r.content as string,
     kind: r.kind === 'running' ? 'running' : 'legacy',
     lastChapterId: (r.last_chapter_id as string) ?? '',
+    createdAt: r.created_at as number
+  }
+}
+
+function rowToEvent(r: Record<string, unknown>): StoryEvent {
+  const kind = r.kind as EventKind
+  return {
+    id: r.id as string,
+    chapterId: r.chapter_id as string,
+    seq: r.seq as number,
+    kind: kind === 'relation' || kind === 'place' || kind === 'foreshadow' ? kind : 'event',
+    characters: JSON.parse((r.characters as string) || '[]') as string[],
+    place: (r.place as string) ?? '',
+    description: r.description as string,
+    evidence: r.evidence as string,
+    createdAt: r.created_at as number
+  }
+}
+
+function rowToKnowledge(r: Record<string, unknown>): KnowledgeItem {
+  return {
+    id: r.id as string,
+    characterId: r.character_id as string,
+    chapterId: r.chapter_id as string,
+    eventId: r.event_id as string,
+    fact: r.fact as string,
     createdAt: r.created_at as number
   }
 }
@@ -349,6 +379,7 @@ export function forkLine(
     ).run(lineId, bookId, parentLine.id, forkChapterId, forkChapter.orderNo, name, note, now)
 
     // 设定深拷贝（新 id，挂新线；created_at 保留原值）
+    const charIdMap = new Map<string, string>()
     for (const t of ['cards', 'characters', 'foreshadows'] as const) {
       const rows = db.prepare(`SELECT * FROM ${t} WHERE line_id = ?`).all(parentLine.id) as Record<
         string,
@@ -360,16 +391,20 @@ export function forkLine(
          VALUES (${['id', 'book_id', 'line_id', ...cols].map(() => '?').join(', ')}, ?, ?)`
       )
       for (const r of rows) {
-        ins.run(
-          randomUUID(),
-          bookId,
-          lineId,
-          ...cols.map((c) => r[c] ?? ''),
-          r.created_at ?? now,
-          now
-        )
+        const copyId = randomUUID()
+        if (t === 'characters') charIdMap.set(String(r.id), copyId)
+        ins.run(copyId, bookId, lineId, ...cols.map((c) => r[c] ?? ''), r.created_at ?? now, now)
       }
     }
+
+    // 事件时间线挂章节（祖先章的事件各线共享），不拷贝；人物的已知清单跟着人物副本走——
+    // 只带新线有效章里的章带来的所知：父线在分叉点之后才写出的情节，新线的人物不该「未卜先知」
+    const inherited = effectiveChapters(lineId)
+    copyKnowledgeForFork(
+      db,
+      charIdMap,
+      inherited.map((c) => c.id)
+    )
 
     // 旧的逐章压缩块：只带 fork 点之前的块（部分覆盖的块整块带过——压缩摘要多带无害）
     const memRows = db
@@ -396,9 +431,8 @@ export function forkLine(
     // 越过了（含分叉点之后的剧情）不带，留给后台按本线的有效章重建。位置按新线的有效章序列算
     const running = getRunningMemory(parentLine.id)
     if (running) {
-      const list = effectiveChapters(lineId)
-      const anchorAt = list.findIndex((c) => c.id === running.lastChapterId)
-      const forkAt = list.findIndex((c) => c.id === forkChapterId)
+      const anchorAt = inherited.findIndex((c) => c.id === running.lastChapterId)
+      const forkAt = inherited.findIndex((c) => c.id === forkChapterId)
       if (anchorAt >= 0 && anchorAt <= forkAt) {
         memIns.run(
           randomUUID(),
@@ -559,6 +593,7 @@ export function insertChapter(input: {
     now,
     now
   )
+  indexChapterContent(id, input.content)
   return getChapter(id) as Chapter
 }
 
@@ -573,6 +608,7 @@ export function replaceChapterContent(chapterId: string, content: string): Chapt
     Date.now(),
     chapterId
   )
+  indexChapterContent(chapterId, content)
   return getChapter(chapterId)
 }
 
@@ -605,6 +641,7 @@ export function deleteLastChapter(lineId: string): Chapter | null {
   }
   db.prepare('DELETE FROM chapter_versions WHERE chapter_id = ?').run(last.id)
   db.prepare('DELETE FROM chapters WHERE id = ?').run(last.id)
+  unindexChapter(last.id)
   // 前情梗概盖到了被删的章：不做「反合并」，直接删掉，之后由后台按现有章节重建
   const running = getRunningMemory(lineId)
   if (running && !effectiveChapters(lineId).some((c) => c.id === running.lastChapterId))
@@ -961,6 +998,195 @@ export function upsertRunningMemory(input: {
 
 export function deleteRunningMemory(lineId: string): void {
   getDb().prepare("DELETE FROM memories WHERE line_id = ? AND kind = 'running'").run(lineId)
+}
+
+// ── events / character_knowledge / archive_marks（全书档案：事件时间线与人物已知清单） ──
+
+/** 每个人物的已知清单上限：超出丢最旧（清单是给写手看的参考，不是流水账） */
+export const KNOWLEDGE_CAP = 30
+
+function inPlaceholders(n: number): string {
+  return Array.from({ length: n }, () => '?').join(', ')
+}
+
+/** 这些章的事件，按调用方给的章序排（= 本线有效章序列），章内按 seq */
+export function listEvents(chapterIds: string[]): StoryEvent[] {
+  const ids = [...new Set(chapterIds)]
+  if (!ids.length) return []
+  const rows = getDb()
+    .prepare(`SELECT * FROM events WHERE chapter_id IN (${inPlaceholders(ids.length)})`)
+    .all(...ids) as Record<string, unknown>[]
+  const order = new Map(ids.map((id, i) => [id, i]))
+  return rows
+    .map(rowToEvent)
+    .sort((a, b) => (order.get(a.chapterId) ?? 0) - (order.get(b.chapterId) ?? 0) || a.seq - b.seq)
+}
+
+/** 正文指纹（archive_marks 用）：只为判断「正文变没变」（改稿后事件时间线重抽），不做安全用途 */
+export function contentHash(text: string): string {
+  let h1 = 0x811c9dc5
+  let h2 = 0xcbf29ce4
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    h1 = Math.imul(h1 ^ code, 0x01000193)
+    h2 = Math.imul(h2 ^ code, 0x01000193)
+  }
+  return `${(h1 >>> 0).toString(36)}${(h2 >>> 0).toString(36)}.${text.length}`
+}
+
+/** 还没抽过、或正文改过（指纹对不上）的章：后台补建就补这些 */
+export function unarchivedChapters(chapters: Chapter[]): Chapter[] {
+  if (!chapters.length) return []
+  const marks = new Map(
+    (
+      getDb().prepare('SELECT chapter_id, content_hash FROM archive_marks').all() as {
+        chapter_id: string
+        content_hash: string
+      }[]
+    ).map((r) => [r.chapter_id, r.content_hash])
+  )
+  return chapters.filter((c) => marks.get(c.id) !== contentHash(c.content))
+}
+
+/** 这些人物的已知清单（按入书先后 = 故事顺序；每人至多 KNOWLEDGE_CAP 条） */
+export function listKnowledge(characterIds: string[]): Map<string, KnowledgeItem[]> {
+  const out = new Map<string, KnowledgeItem[]>()
+  const ids = [...new Set(characterIds)]
+  if (!ids.length) return out
+  const rows = getDb()
+    .prepare(
+      `SELECT * FROM character_knowledge WHERE character_id IN (${inPlaceholders(ids.length)}) ORDER BY created_at, rowid`
+    )
+    .all(...ids) as Record<string, unknown>[]
+  for (const r of rows) {
+    const item = rowToKnowledge(r)
+    const list = out.get(item.characterId)
+    if (list) list.push(item)
+    else out.set(item.characterId, [item])
+  }
+  return out
+}
+
+export interface EventInput {
+  kind: EventKind
+  characters: string[]
+  place: string
+  description: string
+  evidence: string
+  /** 谁因此得知了什么（人物 id 由调用方按名字解析好；人物表里查无此人的不在这里） */
+  learned?: Array<{ characterId: string; fact: string }>
+}
+
+/**
+ * 整章重写事件时间线：旧事件与它们带来的所知一并换成最新的（重抽 = 以最新正文为准），
+ * 并记下这次抽取对应的正文指纹。事务内完成，外部不会看到半截。
+ */
+export function replaceChapterArchive(
+  chapterId: string,
+  hash: string,
+  events: EventInput[]
+): StoryEvent[] {
+  const db = getDb()
+  const chapter = getChapter(chapterId)
+  if (!chapter) return []
+  const extractedAt = Date.now()
+  // 所知按「章的入书时间」排：清单是按故事顺序看的，重抽旧章不该把它挪到最新；
+  // 超出上限丢最旧时丢的也该是故事里最早得知的
+  const learnedAt = chapter.createdAt
+  const knownOf = db.prepare('SELECT fact FROM character_knowledge WHERE character_id = ?')
+  const insKnow = db.prepare(
+    'INSERT INTO character_knowledge (id, character_id, chapter_id, event_id, fact, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+  )
+  const insEvent = db.prepare(
+    'INSERT INTO events (id, chapter_id, seq, kind, characters, place, description, evidence, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  )
+  const trim = db.prepare(
+    `DELETE FROM character_knowledge WHERE id IN (
+       SELECT id FROM character_knowledge WHERE character_id = ?
+       ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ${KNOWLEDGE_CAP})`
+  )
+  const out: StoryEvent[] = []
+  db.exec('BEGIN')
+  try {
+    db.prepare('DELETE FROM character_knowledge WHERE chapter_id = ?').run(chapterId)
+    db.prepare('DELETE FROM events WHERE chapter_id = ?').run(chapterId)
+    const facts = new Map<string, Set<string>>()
+    events.forEach((e, i) => {
+      const id = randomUUID()
+      insEvent.run(
+        id,
+        chapterId,
+        i + 1,
+        e.kind,
+        JSON.stringify(e.characters),
+        e.place,
+        e.description,
+        e.evidence,
+        extractedAt
+      )
+      for (const l of e.learned ?? []) {
+        let set = facts.get(l.characterId)
+        if (!set) {
+          set = new Set((knownOf.all(l.characterId) as { fact: string }[]).map((r) => r.fact))
+          facts.set(l.characterId, set)
+        }
+        // 同一个人同一件事只记一次（不同章反复得知同一件事是常事）
+        if (set.has(l.fact)) continue
+        set.add(l.fact)
+        insKnow.run(randomUUID(), l.characterId, chapterId, id, l.fact, learnedAt)
+      }
+      out.push({
+        id,
+        chapterId,
+        seq: i + 1,
+        kind: e.kind,
+        characters: e.characters,
+        place: e.place,
+        description: e.description,
+        evidence: e.evidence,
+        createdAt: extractedAt
+      })
+    })
+    for (const characterId of facts.keys()) trim.run(characterId)
+    db.prepare(
+      `INSERT INTO archive_marks (chapter_id, content_hash, at) VALUES (?, ?, ?)
+       ON CONFLICT(chapter_id) DO UPDATE SET content_hash = excluded.content_hash, at = excluded.at`
+    ).run(chapterId, hash, extractedAt)
+    db.exec('COMMIT')
+  } catch (err) {
+    db.exec('ROLLBACK')
+    throw err
+  }
+  return out
+}
+
+/** 分叉时把人物的已知清单带给新线的人物副本：只带分叉点之前（含）那些章带来的所知 */
+function copyKnowledgeForFork(
+  db: DatabaseSync,
+  charIdMap: Map<string, string>,
+  chapterIds: string[]
+): void {
+  if (!charIdMap.size || !chapterIds.length) return
+  const placeholders = inPlaceholders(chapterIds.length)
+  const sel = db.prepare(
+    `SELECT chapter_id, event_id, fact, created_at FROM character_knowledge
+     WHERE character_id = ? AND chapter_id IN (${placeholders}) ORDER BY created_at, rowid`
+  )
+  const ins = db.prepare(
+    'INSERT INTO character_knowledge (id, character_id, chapter_id, event_id, fact, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+  )
+  for (const [oldId, newId] of charIdMap) {
+    const rows = sel.all(oldId, ...chapterIds) as Record<string, unknown>[]
+    for (const r of rows)
+      ins.run(
+        randomUUID(),
+        newId,
+        r.chapter_id as string,
+        r.event_id as string,
+        r.fact as string,
+        r.created_at as number
+      )
+  }
 }
 
 // ── messages（对话历史，M5 按章回看） ─────────────────────────────────────────

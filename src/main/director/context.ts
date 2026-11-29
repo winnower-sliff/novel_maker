@@ -1,4 +1,5 @@
-import type { Book, Card, Character, StatusCard } from '../../shared/types.js'
+import type { Book, Card, Character, StatusCard, StoryEvent } from '../../shared/types.js'
+import { pickRelated, type RelatedMemory } from '../search.js'
 import {
   activeLine,
   effectiveChapters,
@@ -9,10 +10,11 @@ import {
   listForeshadows,
   listMemories
 } from '../store.js'
+import { knowledgeText } from './archive.js'
 
 /**
  * 写作简报（导演与写手共用的同一份上下文，M3）：
- * 钉选设定 → 前情梗概 → 人物 → 伏笔 → 本章出场人物人设 → 相关设定卡 → 近章细记 → 本章计划。
+ * 钉选设定 → 前情梗概 → 人物 → 伏笔 → 本章出场人物人设 → 相关设定卡 → 相关前情 → 近章细记 → 本章计划。
  * 稳定内容在前、每章都变的在后（DeepSeek 前缀缓存按前缀整体命中）。
  * 预算（字符）：引用≤35%、历史≤25%、检索≤15%，超限从低优先级截断。
  */
@@ -29,10 +31,14 @@ const RECAP_MAX = 3000
 const MAX_FOCUS_CHARACTERS = 6
 const MAX_RELATED_CARDS = 5
 /** 出场人物与相关设定卡是本章专属段：按「人数 × 单份上限」给足预算，免得排在后面的被截没 */
-const BUDGET_CAST = 4000
+const BUDGET_CAST = 6000
 const BUDGET_CARDS = 5000
 const PERSONA_DATA_MAX = 400
 const CARD_DATA_MAX = 800
+/** 相关前情（事件 + 原文摘句）的总预算 */
+const BUDGET_RELATED = 1500
+/** 每个出场人物带几条「已知」（取最近的；全量用 get_character 查） */
+const KNOWN_PER_CAST = 6
 
 export interface BriefFocus {
   /** 本章大纲、作者交代等文本：用来挑「本章出场人物」与「相关设定卡」 */
@@ -64,19 +70,59 @@ function characterText(c: Character): string {
   return `【${c.name}】${c.role ? `（${c.role}）` : ''}${st ? ` 状态：${st}` : ''}${rel}`
 }
 
-/** 出场人物的人设（data）+ 现状（state）+ 关系 */
-function characterPersona(c: Character): string {
+/** 出场人物的人设（data）+ 现状（state）+ 关系 + 已知清单（人物「知道 / 不知道」的边界） */
+function characterPersona(lineId: string, c: Character): string {
   const data = Object.entries(c.data)
     .filter(([, v]) => v !== null && v !== undefined && v !== '')
     .map(([k, v]) => `${k}：${typeof v === 'string' ? v : JSON.stringify(v)}`)
     .join('；')
-  return `${characterText(c)}${data ? `\n人设：${clip(data, PERSONA_DATA_MAX)}` : ''}`
+  const known = knowledgeText(lineId, c.id, KNOWN_PER_CAST)
+  return `${characterText(c)}${data ? `\n人设：${clip(data, PERSONA_DATA_MAX)}` : ''}${
+    known ? `\n已知（系统自动整理，以正文为准；清单外的事他此刻还不知道）：${known}` : ''
+  }`
 }
 
 /** 设定卡全文，带完整 data */
 function cardFull(card: Card): string {
   const hasData = card.data && Object.keys(card.data).length > 0
   return `${cardText(card)}${hasData ? `\n数据：${clip(JSON.stringify(card.data), CARD_DATA_MAX)}` : ''}`
+}
+
+const EVENT_KIND_LABEL: Record<StoryEvent['kind'], string> = {
+  event: '事件',
+  relation: '关系变化',
+  place: '地点转移',
+  foreshadow: '伏笔'
+}
+
+/**
+ * 相关前情渲染：事件（带本线章号与原句）+ 原文摘句（带章号）。整段卡在 BUDGET_RELATED 内，
+ * 什么都没有就不出这一节。全是系统自动整理的参考材料，标题里就标明「以正文为准」。
+ */
+function renderRelated(related: RelatedMemory, byFocus: boolean): string[] {
+  if (!related.events.length && !related.excerpts.length) return []
+  const lines: string[] = []
+  if (related.events.length) {
+    lines.push(byFocus ? '相关事件：' : '最近事件：')
+    for (const { pos, event: e } of related.events) {
+      const meta = [
+        e.characters.length ? `人物：${e.characters.join('、')}` : '',
+        e.place ? `地点：${e.place}` : ''
+      ].filter(Boolean)
+      lines.push(
+        `- 第${pos}章〔${EVENT_KIND_LABEL[e.kind]}〕${clip(e.description, 120)}${
+          meta.length ? `（${meta.join('；')}）` : ''
+        } 原句：「${clip(e.evidence, 100)}」`
+      )
+    }
+  }
+  if (related.excerpts.length) {
+    lines.push('原文摘句：')
+    for (const x of related.excerpts) lines.push(`- 第${x.pos}章《${x.title}》：${x.text}`)
+  }
+  return [
+    `## ${byFocus ? '相关前情' : '最近事件'}（系统自动整理的参考，以正文为准；拿不准用 search_project / read_chapter 核对）\n${clip(lines.join('\n'), BUDGET_RELATED)}`
+  ]
 }
 
 /**
@@ -169,7 +215,10 @@ export function buildStoryBrief(_book: Book, lineId: string, focus: BriefFocus =
     const cast = pickCharacters(lineId, text)
     if (cast.length) {
       sections.push(
-        `## 本章出场人物（人设与现状，言行要对得上人设）\n${clip(cast.map(characterPersona).join('\n\n'), BUDGET_CAST)}`
+        `## 本章出场人物（人设与现状，言行要对得上人设；只能知道「已知」清单里的事）\n${clip(
+          cast.map((c) => characterPersona(lineId, c)).join('\n\n'),
+          BUDGET_CAST
+        )}`
       )
     }
     const related = pickCards(lineId, text)
@@ -180,7 +229,11 @@ export function buildStoryBrief(_book: Book, lineId: string, focus: BriefFocus =
     }
   }
 
-  // 5. 最近章细记
+  // 5. 相关前情（长期记忆阶段二）：按任务简报里的人物与关键词，从事件时间线与全文索引里挑最相关的；
+  //    没有简报时（导演的通用简报）只带最近几条事件。系统自动整理的参考材料，细节以正文为准
+  sections.push(...renderRelated(pickRelated(lineId, text, chapters), Boolean(text)))
+
+  // 6. 最近章细记
   const recent = chapters.slice(-RECENT_CHAPTERS)
   if (recent.length) {
     const lines = recent.map((c) => `第${orderOf(c.id)}章《${c.title}》：${clip(c.summary, 300)}`)
@@ -191,7 +244,7 @@ export function buildStoryBrief(_book: Book, lineId: string, focus: BriefFocus =
     }
   }
 
-  // 6. 计划模式下已批准的本章计划（最动态，放最后）
+  // 7. 计划模式下已批准的本章计划（最动态，放最后）
   if (focus.plan?.trim()) {
     sections.push(`## 本章计划（作者已批准，按它写）\n${clip(focus.plan.trim(), 2000)}`)
   }

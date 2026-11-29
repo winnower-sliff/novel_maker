@@ -120,6 +120,9 @@ const llm = createServer((req, res) => {
     } else if (system.includes('你是章纪要维护员')) {
       summaryCalls += 1
       text = JSON.stringify({ summary: `改稿后的纪要第${summaryCalls}版` })
+    } else if (system.includes('你是全书档案维护员')) {
+      // 改稿后的事件重抽（阶段二）：这套只验前情梗概，回空事件即可，别让它吃掉 agent 循环的队列
+      text = JSON.stringify({ events: [] })
     } else if (user.includes('BADJSON-PROBE')) {
       // 第一次回一段不是 JSON 的话，第二次才给合法 JSON
       if (badJsonPending) text = '{"ok":true}'
@@ -208,7 +211,7 @@ try {
     'memories 补了 kind / last_chapter_id 两列',
     memCols.includes('kind') && memCols.includes('last_chapter_id')
   )
-  ok('结构版本号升到 2', db.prepare('PRAGMA user_version').get().user_version === 2)
+  ok('结构版本号升到 3', db.prepare('PRAGMA user_version').get().user_version === 3)
   const oldRows = db.prepare('SELECT id, kind, content FROM memories ORDER BY id').all()
   ok(
     '旧 memories 行全部变成 legacy 且内容原样保留',
@@ -451,6 +454,9 @@ try {
   ok('补建之前的简报里没有前情梗概', !ctx.includes('主线第'))
   const toolRes = execTool('get_write_context', {}, { bookId: book.id })
   await recap.storyRecapSettled()
+  // 取上下文同时会后台补抽事件时间线（阶段二）：等它落定，别让它的请求混进后面按请求数断言的地方
+  const archive = await import(url('director/archive.js'))
+  await archive.eventExtractionSettled()
   const rebuilt = store.getRunningMemory(forkA.id)
   ok(
     '取写作上下文后后台补建（按现有 4 章重建）',

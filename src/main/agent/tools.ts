@@ -8,9 +8,11 @@ import type {
   ToolDef
 } from '../../shared/types.js'
 import { snapshotDb } from '../db.js'
+import { knowledgeText, scheduleEventExtraction } from '../director/archive.js'
 import { buildWriteContext } from '../director/context.js'
 import { scheduleStoryRecap } from '../director/storyRecap.js'
 import { chapterNoOfLabel } from '../sampleParse.js'
+import { searchProject } from '../search.js'
 import * as store from '../store.js'
 import { evidenceInText } from './evidence.js'
 
@@ -194,7 +196,7 @@ export function toolDefs(): ToolDef[] {
     {
       name: 'get_character',
       description:
-        '读单个人物完整详情：〔标签〕+〔人设 data〕全文+活状态+关系网。人设内容多时用它精读（比 list_characters 全量省）。',
+        '读单个人物完整详情：〔标签〕+〔人设 data〕全文+活状态+关系网+〔已知清单〕（他到每一章为止确认知道了什么，系统按正文自动整理；不在清单里的事他还不知道）。人设内容多时用它精读（比 list_characters 全量省）。',
       input_schema: {
         type: 'object',
         properties: {
@@ -216,7 +218,7 @@ export function toolDefs(): ToolDef[] {
     {
       name: 'get_write_context',
       description:
-        '取写作简报（钉选设定+前情梗概+人物现状+未闭合伏笔+最近8章细记+上一章结尾；还没有前情梗概时给旧的压缩摘要）。动笔前必读；涉及书里已发生的事先查它再回答。',
+        '取写作简报（钉选设定+前情梗概+人物现状+未闭合伏笔+最近事件+最近8章细记+上一章结尾；还没有前情梗概时给旧的压缩摘要）。动笔前必读；涉及书里已发生的事先查它再回答。',
       input_schema: { type: 'object', properties: {} }
     },
     {
@@ -247,15 +249,15 @@ export function toolDefs(): ToolDef[] {
     {
       name: 'search_project',
       description:
-        '跨板块关键词搜索：设定卡/人物/伏笔/章节正文一次全查（章节命中给摘句）。scope 可限定单板块（cards/characters/foreshadows/chapters）。找前文原句/设定出处用。',
+        '全书检索（中文分词全文索引）：章节正文 / 章节纪要 / 章节标题 / 设定卡 / 人物 / 伏笔 / 事件时间线一次全查，按相关度排。每条带本线「第 N 章」、出处类型和摘句；正文命中按章序列（答「最早哪章出现」直接看第一条）。人名器物名用原样搜最准；scope 可限定单板块（chapters/cards/characters/foreshadows/events）。只在纪要或标题里命中的会标明「正文里没有，以正文为准」。找前文原句 / 设定出处 / 某人某物在哪几章出现过用。',
       input_schema: {
         type: 'object',
         properties: {
           q: { type: 'string' },
           scope: {
             type: 'string',
-            enum: ['cards', 'characters', 'foreshadows', 'chapters'],
-            description: '可选：限定搜索板块，缺省全查'
+            enum: ['chapters', 'cards', 'characters', 'foreshadows', 'events'],
+            description: '可选：限定搜索板块（chapters=正文+标题+纪要），缺省全查'
           }
         },
         required: ['q']
@@ -785,10 +787,12 @@ export function execTool(name: string, input: Record<string, unknown>, ctx: Tool
       const card = Object.keys(target.data).length
         ? JSON.stringify(target.data, null, 1)
         : '（无人设内容）'
+      // 人物「知道 / 不知道」：系统按正文自动整理的已知清单（带章号），写作时别让他未卜先知
+      const known = knowledgeText(lineId, target.id, store.KNOWLEDGE_CAP)
       return {
         ok: true,
         summary: `读人物「${target.name}」详情`,
-        data: `【${target.role || '人物'}${target.pinned ? '·钉选' : ''}】${target.name} (id=${target.id})${N}〔标签〕${target.tags.join('、') || '（无）'}${N}〔人设〕${N}${card}${N}〔当前状态〕${N}${JSON.stringify(target.state, null, 1)}${N}〔关系〕${rel || '（无）'}`
+        data: `【${target.role || '人物'}${target.pinned ? '·钉选' : ''}】${target.name} (id=${target.id})${N}〔标签〕${target.tags.join('、') || '（无）'}${N}〔人设〕${N}${card}${N}〔当前状态〕${N}${JSON.stringify(target.state, null, 1)}${N}〔关系〕${rel || '（无）'}${N}〔已知清单〕（系统按正文自动整理，以正文为准；不在这里的事他此刻还不知道，言行不能未卜先知）${N}${known || '（暂无记录）'}`
       }
     }
     case 'list_foreshadows': {
@@ -810,50 +814,28 @@ export function execTool(name: string, input: Record<string, unknown>, ctx: Tool
     case 'get_write_context': {
       const { book, lineId } = ctxLine(ctx)
       const data = writeContextOf(book, lineId)
-      // 本线还没有前情梗概（或落后于章）：后台补建/补跑一次，不动这次返回的内容
+      // 本线还没有前情梗概 / 事件时间线（或落后于章、或改过稿）：后台补建/补跑一次，不动这次返回的内容
       scheduleStoryRecap(lineId)
+      scheduleEventExtraction(lineId)
       return { ok: true, summary: '取写作上下文', data }
     }
     case 'search_project': {
       const { lineId } = ctxLine(ctx)
-      const q = String(input.q ?? '')
+      const q = typeof input.q === 'string' ? input.q.trim() : ''
       if (!q) return { ok: false, summary: '搜索词为空', data: 'q 不能为空' }
       const scope =
+        input.scope === 'chapters' ||
         input.scope === 'cards' ||
         input.scope === 'characters' ||
         input.scope === 'foreshadows' ||
-        input.scope === 'chapters'
+        input.scope === 'events'
           ? input.scope
           : undefined
-      const rows: string[] = []
-      if (!scope || scope === 'cards')
-        for (const c of store.listCards(lineId, { q }))
-          rows.push(`[设定卡] ${c.title} (id=${c.id})`)
-      if (!scope || scope === 'characters')
-        for (const c of store.listCharacters(lineId, { q }))
-          rows.push(`[人物] ${c.name} (id=${c.id})`)
-      if (!scope || scope === 'foreshadows')
-        for (const f of store.listForeshadows(lineId))
-          if (f.title.includes(q) || f.detail.includes(q))
-            rows.push(`[伏笔] ${f.title} (id=${f.id})`)
-      if (!scope || scope === 'chapters') {
-        store.effectiveChapters(lineId).forEach((c, i) => {
-          const idx = c.content.indexOf(q)
-          const inTitle = c.title.includes(q)
-          if (idx >= 0 || inTitle || c.summary.includes(q)) {
-            // 只在标题 / 纪要里出现时点名「正文里没有」：否则模型会带着 q 去读章，扑空后以为两个工具互相矛盾
-            const snip =
-              idx >= 0
-                ? `：…${c.content.slice(Math.max(0, idx - 30), idx + 50).replace(/\n/g, ' ')}…`
-                : `：正文里没有「${q}」，只出现在${inTitle ? '标题' : '章节纪要'}里（纪要是事后概括，用词可能与正文不同，以正文为准）`
-            rows.push(`[章节] 第${i + 1}章《${c.title}》 (id=${c.id})${snip}`)
-          }
-        })
-      }
+      const res = searchProject(lineId, q, { scope })
       return {
         ok: true,
-        summary: `搜「${q}」命中 ${rows.length} 条${scope ? `（${scope}）` : ''}`,
-        data: rows.length ? rows.slice(0, 30).join(N) : `没有找到与「${q}」相关的内容`
+        summary: `搜「${q}」命中 ${res.count} 条${scope ? `（${scope}）` : ''}`,
+        data: res.data
       }
     }
     case 'list_samples': {
@@ -1214,6 +1196,8 @@ export function execTool(name: string, input: Record<string, unknown>, ctx: Tool
       if (!removed) return { ok: false, summary: '删除失败', data: '删除失败' }
       // 前情梗概若盖到了被删的章已被一并删掉：立刻在后台按现有章重建，不等下一次取上下文
       scheduleStoryRecap(lineId)
+      // 被删章的事件随章删除；本线若还有没抽过事件的章，顺手在后台补上
+      scheduleEventExtraction(lineId)
       return {
         ok: true,
         summary: `撤回《${removed.title}》`,
