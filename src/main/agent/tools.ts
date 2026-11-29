@@ -643,12 +643,17 @@ export function execTool(name: string, input: Record<string, unknown>, ctx: Tool
       const q = typeof input.q === 'string' ? input.q.trim() : ''
       if (q) {
         const idx = c.content.indexOf(q)
-        if (idx < 0)
+        if (idx < 0) {
+          // 只在纪要里出现时要讲清出处：否则模型会以为 search_project 与 read_chapter 互相矛盾
+          const onlyInSummary = c.summary.includes(q)
           return {
             ok: false,
             summary: `《${c.title}》里没有「${q}」`,
-            data: `本章没搜到「${q}」。可用 search_project 全书找，或去掉 q 从头读。`
+            data: onlyInSummary
+              ? `本章正文没搜到「${q}」——它只出现在本章纪要里（纪要是事后概括，用词可能与正文不同，以正文为准）。可去掉 q 从头读，或换个说法搜。`
+              : `本章没搜到「${q}」。可用 search_project 全书找，或去掉 q 从头读。`
           }
+        }
         start = Math.max(0, idx - 600)
         loc = `（「${q}」命中处附近，第 ${idx + 1} 字起）`
       } else if (typeof input.from === 'number' && input.from > 0) {
@@ -834,11 +839,13 @@ export function execTool(name: string, input: Record<string, unknown>, ctx: Tool
       if (!scope || scope === 'chapters') {
         store.effectiveChapters(lineId).forEach((c, i) => {
           const idx = c.content.indexOf(q)
-          if (c.title.includes(q) || c.summary.includes(q) || idx >= 0) {
+          const inTitle = c.title.includes(q)
+          if (idx >= 0 || inTitle || c.summary.includes(q)) {
+            // 只在标题 / 纪要里出现时点名「正文里没有」：否则模型会带着 q 去读章，扑空后以为两个工具互相矛盾
             const snip =
               idx >= 0
                 ? `：…${c.content.slice(Math.max(0, idx - 30), idx + 50).replace(/\n/g, ' ')}…`
-                : ''
+                : `：正文里没有「${q}」，只出现在${inTitle ? '标题' : '章节纪要'}里（纪要是事后概括，用词可能与正文不同，以正文为准）`
             rows.push(`[章节] 第${i + 1}章《${c.title}》 (id=${c.id})${snip}`)
           }
         })
