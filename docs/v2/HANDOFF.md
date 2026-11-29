@@ -177,6 +177,7 @@
 - 旧板遗留、未排期：生产产物迁出 worktree（现寄生在 opencode worktree 路径）；supervisor 守护
 - 旧板线索、未核实：server.log 出现过 2 次 `[llm] tool save_character 参数 JSON 解析失败…已丢弃片段`，
   该日志行仍在 `llmOpenai.ts`，是否复现未查
+- 章节纪要里会出现正文没有的用词（2026-11-29 线上实锤：「灰袍」只在纪要里）——检索 search_project 与读章 read_chapter 因此看起来互相矛盾，已在 a985911 改为标明出处（以正文为准）；根治靠长期记忆阶段三的巩固任务对照原文复核纪要
 
 ## 明确不做
 
