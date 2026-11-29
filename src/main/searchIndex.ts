@@ -10,11 +10,14 @@ import { dbEpoch, getDb } from './db.js'
  *   每条线只有几十到几千条短文本，查询时在内存里用同一套分词与打分，不进索引也就不用维护。
  */
 
-/** 停用词：虚词与提问套话，查询里只会带来噪声；索引里去掉它们，相邻单字也不会被它们隔开 */
+/**
+ * 停用词：虚词与提问套话，查询里只会带来噪声；索引里去掉它们，相邻单字也不会被它们隔开。
+ * 只收几乎不进人名、器物名的字——「可 / 能 / 应 / 得 / 会」这类常是词的一部分（内应、得知），不收。
+ */
 const STOPWORDS = new Set(
   (
     '的 了 是 在 和 与 就 都 而 及 或 着 过 吗 呢 吧 啊 呀 把 被 给 向 往 对 从 到 于 比 为 以 之 其 这 那 ' +
-    '也 又 还 再 才 却 并 等 他 她 它 你 我 谁 某 每 各 没 不 很 太 更 最 已 将 曾 要 会 能 可 应 得 地 个 些 只 但 因 所 以 此 该 ' +
+    '也 又 还 再 才 却 并 等 他 她 它 你 我 谁 某 每 各 没 不 很 太 更 最 已 将 只 但 因 所 以 此 该 地 个 些 ' +
     '什么 怎么 什么时候 哪些 哪个 是否 可以 已经 然后 如果 但是 因为 所以 没有 一个 我们 他们 自己 时候 一下 一些 ' +
     '这样 那样 还是 就是 不是 以及 或者 并且 不过 于是'
   ).split(' ')
@@ -31,13 +34,19 @@ const B = 0.75
 const segmenter = new Intl.Segmenter('zh', { granularity: 'word' })
 const WORD = /^[\p{L}\p{N}]+$/u
 
-/** 分词：多字词原样保留；原文里相邻的单字（去掉停用词后仍相邻）并成一个词；落单的单字丢弃 */
+/**
+ * 分词：多字词原样保留；原文里相邻的单字（去掉停用词后仍相邻）两两成词，整串不长时整串也算一个词；
+ * 落单的单字丢弃。只并整串不行——「林晚蹲在」会把人名和后面的动词粘成一个词，搜「林晚」就搜不到。
+ */
 export function tokenize(text: string): string[] {
   const out: string[] = []
   let run = ''
   let runEnd = -1
   const flush = (): void => {
-    if (run.length >= 2 && run.length <= MERGE_MAX) out.push(run)
+    if (run.length >= 2) {
+      for (let i = 0; i + 1 < run.length; i++) out.push(run.slice(i, i + 2))
+      if (run.length > 2 && run.length <= MERGE_MAX) out.push(run)
+    }
     run = ''
     runEnd = -1
   }

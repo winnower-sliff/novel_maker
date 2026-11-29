@@ -404,17 +404,19 @@ export function pickRelated(lineId: string, focus: string, chapters: Chapter[]):
   )
   const seen = new Set<string>()
   const keywords: Array<{ word: string; weight: number }> = []
-  for (const [tier, words] of [
-    [2, [...named]],
-    [1, tokenize(focus)]
-  ] as const)
-    for (const w of words) {
+  // 两遍收词：书里已有名目的先占名额（它们最可能是真正的人、物、地），其余的补在后面
+  const collect = (namedFirst: boolean): void => {
+    for (const w of tokenize(focus)) {
       if (keywords.length >= MAX_KEYWORDS) break
-      if (w.length < 2 || seen.has(w) || INSTRUCTION_WORDS.has(w)) continue
+      if (named.has(w) !== namedFirst || w.length < 2 || seen.has(w)) continue
+      if (INSTRUCTION_WORDS.has(w)) continue
       if (cast.some((c) => c.name.includes(w) || w.includes(c.name))) continue
       seen.add(w)
-      keywords.push({ word: w, weight: tier })
+      keywords.push({ word: w, weight: named.has(w) ? 2 : 1 })
     }
+  }
+  collect(true)
+  collect(false)
   const castNames = cast.map((c) => c.name)
   const score = (text: string): number =>
     keywords.reduce((s, k) => s + (text.includes(k.word) ? k.weight : 0), 0) +
