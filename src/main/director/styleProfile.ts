@@ -1,4 +1,4 @@
-import type { Book, StyleProfile, StyleStats } from '../../shared/types.js'
+import type { AgentReport, Book, Chapter, StyleProfile, StyleStats } from '../../shared/types.js'
 import { evidenceInText } from '../agent/evidence.js'
 import { STOPWORDS } from '../searchIndex.js'
 import * as store from '../store.js'
@@ -37,6 +37,8 @@ const BLOCK_WORDS = 8
 
 /** 身份行：冒烟桩按它路由画像调用的旁路应答，改这里要同步 scripts/smoke-m3-stub.mjs 等 */
 const PROFILE_ROLE = '你是文风画像师，只输出 JSON。'
+/** 审读里「风格」一节的身份行：与审读主调用分开，桩才能分别应答；失败也只是少这一节 */
+const STYLE_REVIEW_ROLE = '你是文风审读员，只输出 JSON。'
 
 const PROFILE_JSON_HINT =
   '{"points":[{"text":"一条文风要点（句式 / 节奏 / 对话习惯 / 叙事视角 / 意象与用词 / 情绪表达）","evidence":"节选里连续的一句原话，逐字照抄"}]}'
@@ -262,4 +264,212 @@ function parsePoints(raw: unknown, sample: string): StyleProfile['points'] {
   if (out.length < POINTS_MIN)
     console.warn(`[style] 文风要点只留下 ${out.length} 条（不足 ${POINTS_MIN} 条），画像以统计为主`)
   return out
+}
+
+// ── 审读的「风格」一节（阶段三 ⑤） ──────────────────────────────────────────
+
+/** 偏离最多列几条、建议最多几条 */
+const DEVIATION_MAX = 3
+const STYLE_SUGGESTIONS_MAX = 2
+/** 带给模型的本章正文上限 */
+const REVIEW_CHARS = 12000
+/** 前几章各带开头多少字（给模型看「之前写成了什么样」） */
+const PREV_CHAPTERS = 3
+const PREV_CHARS = 500
+/** 字数偏离：超出目标字数的 ±20% 才提 */
+const WORDS_TOLERANCE = 0.2
+/**
+ * 口癖：某个词本章用得远比其余章节密。常见叙事口癖词（忽然 / 一丝 / 微微……）门槛低些，
+ * 其余词要么密得离谱、要么次数很多才算——场景词（码头、灯笼）在一场戏里反复出现是正常的，不是口癖。
+ */
+const TIC_WORDS = new Set(
+  '忽然 突然 一丝 一抹 一缕 一股 微微 淡淡 缓缓 轻轻 深深 默默 静静 悄悄 渐渐 随即 顿时 瞬间 片刻 刹那 不由 不禁 似乎 仿佛 好像 隐约 依稀 竟然 居然 赫然 蓦然 蓦地 陡然 骤然 猛然 悚然 黯然 欣然 俨然 恍然 索性 干脆 依旧 仍然 仍旧 依然 不由得 忍不住 禁不住 下意识 本能 一丝丝 点了点头 摇了摇头 深吸一口气 苦笑 冷笑 苍白 沙哑 低吼 咆哮'.split(
+    ' '
+  )
+)
+/** 口癖最多列几个 */
+const TIC_MAX = 3
+
+const STYLE_REVIEW_JSON_HINT =
+  '{"level":"good|warn|bad","overall":"一两句总评：本章与本书既有文风、作者文风设置的贴合程度","findings":[{"quote":"本章正文里连续的一句原话，逐字照抄","comment":"哪里偏离了、偏向什么样"}],"suggestions":["0-2 条可执行的修改建议"]}'
+
+const STYLE_REVIEW_SYSTEM = `${STYLE_REVIEW_ROLE}
+你是独立的审稿编辑，只检查一章正文与「这本书已有的文风」是否一致，只给建议、不改稿。
+对照的依据依次是：作者的文风设置（最高）、本书既有文风画像（系统按已写正文统计与提炼）、前几章的开头。
+
+## 铁律
+- 只指出本章与对照依据明显不一致的地方：句式长短与节奏、叙述视角与距离、对白的密度与习惯、用词与意象、情绪表达方式、段落长短。
+- 没有明显偏离就 level 写 good、findings 写 []，不要为了凑数挑毛病；作者设置里没有、画像里也看不出的「应当如何」不要臆造。
+- findings 至多 ${DEVIATION_MAX} 条，每条 quote 是本章正文里能体现偏离的一句连续原话，逐字照抄（不改字、不改标点、不省略）——系统会核对，对不上的那条丢弃。
+- comment 写清偏离了什么、偏向什么样，不复述剧情。
+- suggestions 0-${STYLE_SUGGESTIONS_MAX} 条可执行的修改建议。`
+
+export interface StyleReview {
+  findings: AgentReport['findings']
+  suggestions: string[]
+}
+
+/** 确定性指标：字数偏离目标、本章的高频口癖（与其余章节比）。不调模型 */
+function styleMetrics(
+  book: Book,
+  lineId: string,
+  chapter: Chapter,
+  others: Chapter[]
+): { level: 'good' | 'warn'; lines: string[] } {
+  const lines: string[] = []
+  let warn = false
+  const words = chapter.content.replace(/\s/g, '').length
+  if (book.targetWords > 0) {
+    const ratio = words / book.targetWords
+    const dev = Math.round((ratio - 1) * 100)
+    if (Math.abs(ratio - 1) > WORDS_TOLERANCE) {
+      warn = true
+      lines.push(
+        `本章 ${words} 字，目标 ${book.targetWords} 字，${dev > 0 ? '超出' : '少了'} ${Math.abs(dev)}%（建议在 ±20% 内）`
+      )
+    } else lines.push(`本章 ${words} 字，目标 ${book.targetWords} 字，在 ±20% 内`)
+  }
+  const names = rosterNames(lineId)
+  const mine = wordFreq(chapter.content, names)
+  const restFreq = wordFreq(others.map((c) => c.content).join('\n'), names)
+  const restChars = others.reduce((n, c) => n + charCount(c.content), 0)
+  const mineChars = charCount(chapter.content)
+  const positive = new Set(book.positiveWords.map((w) => w.trim()))
+  const tics = [...mine]
+    .filter(([w]) => !positive.has(w))
+    .map(([w, count]) => {
+      const here = (count * 10000) / Math.max(mineChars, 1)
+      const there = ((restFreq.get(w) ?? 0) * 10000) / Math.max(restChars, 1)
+      return { w, count, here, there }
+    })
+    .filter((t) =>
+      TIC_WORDS.has(t.w)
+        ? t.count >= 4 && t.here >= 20 && t.here >= 3 * t.there
+        : t.count >= 6 && t.here >= 40 && t.here >= 3 * t.there
+    )
+    .sort((a, b) => b.count - a.count)
+    .slice(0, TIC_MAX)
+  if (tics.length) {
+    warn = true
+    lines.push(
+      `高频口癖：${tics
+        .map(
+          (t) =>
+            `「${t.w}」${t.count} 次（每万字 ${Math.round(t.here)} 次${restChars ? `，其余章节平均 ${Math.round(t.there)} 次` : ''}）`
+        )
+        .join('、')}`
+    )
+  }
+  return { level: warn ? 'warn' : 'good', lines }
+}
+
+/**
+ * 审读报告的「风格」一节：本章与文风画像 / 前几章 / 作者文风设置的偏离（模型给，引句逐条核对本章正文，
+ * 对不上就丢）+ 确定性指标（字数偏离目标、高频口癖）。只给建议、不改稿。模型这一步失败只记日志、少模型那部分，
+ * 确定性指标照出——不让审读因为风格一节失败。
+ */
+export async function reviewStyle(
+  book: Book,
+  lineId: string,
+  chapter: Chapter,
+  signal?: AbortSignal
+): Promise<StyleReview> {
+  const findings: StyleReview['findings'] = []
+  const suggestions: string[] = []
+  try {
+    const chapters = store.effectiveChapters(lineId)
+    const at = chapters.findIndex((c) => c.id === chapter.id)
+    const prev = (at > 0 ? chapters.slice(Math.max(0, at - PREV_CHAPTERS), at) : []).map(
+      (c) =>
+        `第${chapters.indexOf(c) + 1}章《${c.title}》：\n${c.content.trim().slice(0, PREV_CHARS)}`
+    )
+    const author = [
+      book.styleName ? `文风：${book.styleName}` : '',
+      book.styleNotes ? `风格要点：${book.styleNotes}` : '',
+      book.styleSample.trim() ? `文风范例：${book.styleSample.trim().slice(0, 800)}` : ''
+    ].filter(Boolean)
+    const res = await callJson<{
+      level?: unknown
+      overall?: unknown
+      findings?: unknown
+      suggestions?: unknown
+    }>({
+      slot: 'utility',
+      system: STYLE_REVIEW_SYSTEM,
+      user: `〔作者的文风设置〕
+${author.join('\n') || '（作者没有设置文风）'}
+${styleProfileBlock(book.id)}
+〔前几章开头〕（这本书之前写成的样子）
+${prev.join('\n\n') || '（这是第一章，没有前文）'}
+
+〔本章正文〕第${at + 1}章《${chapter.title}》
+${chapter.content.trim().slice(0, REVIEW_CHARS)}
+
+检查本章风格与以上依据的一致性。`,
+      jsonHint: STYLE_REVIEW_JSON_HINT,
+      maxTokens: 2000,
+      signal
+    })
+    const raw = res
+    const deviations: StyleReview['findings'] = []
+    const dropped: string[] = []
+    if (Array.isArray(raw.findings))
+      for (const item of raw.findings) {
+        if (deviations.length >= DEVIATION_MAX) break
+        if (typeof item !== 'object' || item === null) continue
+        const f = item as Record<string, unknown>
+        const quote = typeof f.quote === 'string' ? f.quote.trim() : ''
+        const comment =
+          typeof f.comment === 'string' ? f.comment.trim().slice(0, POINT_TEXT_MAX) : ''
+        if (!quote || !comment) continue
+        const verdict = evidenceInText(quote, chapter.content)
+        if (verdict !== 'ok')
+          dropped.push(
+            `${comment}（${verdict === 'too_short' ? '原句太短，不足 6 字' : '原句对不上本章正文'}：「${quote.slice(0, POINT_EVIDENCE_MAX)}」）`
+          )
+        else deviations.push({ dimension: '风格偏离', level: 'warn', quote, comment })
+      }
+    if (dropped.length)
+      console.warn(
+        `[style] 审读「风格」：${dropped.length} 条偏离没附上能核对的原句，未收录：${dropped.join('；')}`
+      )
+    const overall = typeof raw.overall === 'string' ? raw.overall.trim().slice(0, 200) : ''
+    const level = raw.level === 'bad' ? 'bad' : 'warn'
+    findings.push({
+      dimension: '风格',
+      level: deviations.length ? level : 'good',
+      quote: '',
+      comment:
+        (overall || '模型没有给出风格总评。') +
+        (deviations.length || !dropped.length
+          ? ''
+          : '（模型指出的偏离没附上能核对的本章原句，未收录。）')
+    })
+    findings.push(...deviations)
+    if (Array.isArray(raw.suggestions))
+      for (const s of raw.suggestions)
+        if (typeof s === 'string' && s.trim() && suggestions.length < STYLE_SUGGESTIONS_MAX)
+          suggestions.push(`风格：${s.trim().slice(0, POINT_TEXT_MAX)}`)
+  } catch (err) {
+    if (signal?.aborted) throw err
+    const reason = err instanceof Error ? err.message : String(err)
+    console.warn(`[style] 审读「风格」的模型检查没做成（不影响审读报告）：${reason}`)
+    findings.push({
+      dimension: '风格',
+      level: 'good',
+      quote: '',
+      comment: `风格一致性的模型检查没做成（${reason.slice(0, 80)}），这次只有下面的确定性指标。`
+    })
+  }
+  const others = store
+    .effectiveChapters(lineId)
+    .filter((c) => c.id !== chapter.id && c.content.trim())
+  const metrics = styleMetrics(book, lineId, chapter, others)
+  findings.push({
+    dimension: '风格·指标',
+    level: metrics.level,
+    quote: '',
+    comment: metrics.lines.join('；') || '本章没有可比的指标。'
+  })
+  return { findings, suggestions }
 }

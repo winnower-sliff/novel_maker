@@ -3,7 +3,7 @@ import { lintChapter } from '../lint.js'
 import { callJson } from './callJson.js'
 import { type BriefFocus, buildStoryBrief } from './context.js'
 import { bookBasics, directorPersona, redlineBlock, styleBlock, wordListBlock } from './prompts.js'
-import { styleProfileBlock } from './styleProfile.js'
+import { reviewStyle, styleProfileBlock } from './styleProfile.js'
 
 /**
  * 写作子步骤（供 jobs.ts 编排、agent 工具调用）：
@@ -209,7 +209,13 @@ verdict 是 100 字内总评。score 是 1-5 总分。suggestions 给 0-3 条可
     signal
   })
   if (!report?.verdict) throw new Error('模型未产出有效审读报告')
-  return normalizeReport(report, 'review')
+  const normalized = normalizeReport(report, 'review')
+  // 「风格」一节（阶段三）：本章与既有文风 / 前几章 / 作者文风设置的偏离（引句逐条核对本章正文）+ 确定性指标；
+  // 只给建议、不改稿。这一节自己兜底，模型那步失败只是少它，不让审读失败
+  const style = await reviewStyle(book, lineId, chapter, signal)
+  normalized.findings.push(...style.findings)
+  normalized.suggestions.push(...style.suggestions)
+  return normalized
 }
 
 export async function genAudit(

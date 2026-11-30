@@ -114,7 +114,9 @@ const SIDE = [
     JSON.stringify({
       points: [{ text: '冷硬克制，情绪藏在动作里。', evidence: '他没抬头，只把下巴朝海面一扬' }]
     })
-  ]
+  ],
+  // 审读的「风格」一节（阶段三，审读主调用之后另调一次）：这套不跑审读，回空即可
+  ['你是文风审读员', JSON.stringify({ level: 'good', overall: '', findings: [], suggestions: [] })]
 ]
 const queues = { main: [], writer: [] }
 const seen = []
