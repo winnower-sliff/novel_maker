@@ -132,6 +132,13 @@ const llm = createServer((req, res) => {
     } else if (system.includes('你是设定巩固员')) {
       // 巩固任务（阶段三，审计后）：这套不跑审计，回空、别吃队列
       text = JSON.stringify({ inconsistencies: [], newCards: [] })
+    } else if (system.includes('你是前情梗概重建员')) {
+      // 巩固时整份重建前情梗概（阶段三）：这套不跑审计，给一份合格的、别吃队列
+      text = JSON.stringify({
+        plot: '重建的梗概。',
+        relations: '林岸与老船工',
+        timePlace: '货船。'
+      })
     } else if (user.includes('BADJSON-PROBE')) {
       // 第一次回一段不是 JSON 的话，第二次才给合法 JSON
       if (badJsonPending) text = '{"ok":true}'

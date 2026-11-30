@@ -2,6 +2,8 @@ import type { AgentReport, Book, Chapter } from '../../shared/types.js'
 import { type EvidenceVerdict, evidenceInText } from '../agent/evidence.js'
 import * as store from '../store.js'
 import { callJson } from './callJson.js'
+import { summaryProofreadSettled } from './consolidate.js'
+import { type RecapRebuild, rebuildRunningRecap } from './storyRecap.js'
 
 /**
  * 巩固任务（长期记忆阶段三）：每 8 章自动排的全书审计，在原审计之外多做几件事——
@@ -33,6 +35,8 @@ const CARD_TEXT_MAX = 300
 const NAME_MAX = 40
 const NOTE_MAX = 200
 const LOG_QUOTE_MAX = 120
+/** 重建梗概前最多等后台校对多久：想用校对后的纪要，但审计任务不能无限期等回填 */
+const PROOFREAD_WAIT_MS = 45_000
 
 /** 身份行：冒烟桩按它把巩固调用路由到旁路应答，改这里要同步 scripts/smoke-m3-stub.mjs 等 */
 const CONSOLIDATION_ROLE = '你是设定巩固员，只输出 JSON。'
@@ -77,6 +81,8 @@ export interface Inconsistency {
 export interface ConsolidationOutcome {
   inconsistencies: Inconsistency[]
   newCards: Array<{ id: string; title: string }>
+  /** 前情梗概整份重建的结果；没做（失败 / 取消）时为 undefined */
+  recap?: RecapRebuild
   /** 写进审计报告的发现（系统整理，以正文为准） */
   findings: AgentReport['findings']
   /** 总评后面追加的一段「【巩固】…」；什么都没做成也没失败时为空串 */
@@ -165,6 +171,15 @@ export async function consolidateAfterAudit(
     outcome.inconsistencies = res.inconsistencies
     outcome.newCards = res.newCards
   })
+  await step('重建前情梗概', async () => {
+    // 重建想用校对后的纪要：先等在跑的校对落定（有上限，回填长书时不能让审计任务干等；没轮到的章之后更正时会增量并进去）
+    await summaryProofreadSettled(lineId, PROOFREAD_WAIT_MS)
+    if (aborted()) return
+    opts.tick?.()
+    const r = await rebuildRunningRecap(lineId, opts.signal)
+    if (r.ok) outcome.recap = r
+    else outcome.failures.push(`重建前情梗概没做成（${r.reason}），保留原有的`)
+  })
   if (aborted()) outcome.failures.push('任务已取消，后面的巩固步骤没有做')
   outcome.findings.push(...findingsOf(outcome))
   outcome.summary = summaryOf(outcome)
@@ -179,7 +194,8 @@ function summaryOf(o: ConsolidationOutcome): string {
       : o.failures.some((f) => f.startsWith('复核设定'))
         ? ''
         : '台账与近期正文没有对不上的地方',
-    o.newCards.length ? `按正文提炼了 ${o.newCards.length} 张新设定卡（未钉选、以正文为准）` : ''
+    o.newCards.length ? `按正文提炼了 ${o.newCards.length} 张新设定卡（未钉选、以正文为准）` : '',
+    o.recap ? `前情梗概已按校对后的纪要与事件时间线整份重建（${o.recap.chars} 字）` : ''
   ].filter(Boolean)
   if (!parts.length && !o.failures.length) return ''
   return `【巩固】${parts.join('；') || '这一步没有产出'}${
@@ -213,6 +229,15 @@ function findingsOf(outcome: ConsolidationOutcome): AgentReport['findings'] {
       comment: `按正文整理出 ${outcome.newCards.length} 张新设定卡（未钉选，标「系统整理」，以正文为准，不合适直接删）：${outcome.newCards
         .map((c) => `《${c.title}》`)
         .join('')}`
+    })
+  if (outcome.recap)
+    findings.push({
+      dimension: '前情梗概',
+      level: 'good',
+      quote: '',
+      comment: outcome.recap.changed
+        ? `已按校对后的纪要与事件时间线整份重建：${outcome.recap.chars} 字，覆盖到第 ${outcome.recap.covers} 章（系统整理，以正文为准）。`
+        : `按校对后的纪要与事件时间线重建了一遍，与原有梗概一致，没有改动。`
     })
   if (outcome.failures.length)
     findings.push({

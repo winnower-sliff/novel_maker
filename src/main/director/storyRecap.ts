@@ -35,6 +35,18 @@ const FAIL_COOLDOWN_MS = 60_000
 /** 桩按这行身份识别后台调用（scripts/smoke-m3-stub.mjs 的旁路路由，改这里要同步改桩） */
 const RECAP_ROLE = '你是前情梗概维护员，只输出 JSON。'
 const SUMMARY_ROLE = '你是章纪要维护员，只输出 JSON。'
+/** 整份重建的身份行（巩固任务）：与日常合并分开，桩才能分别应答 */
+const REBUILD_ROLE = '你是前情梗概重建员，只输出 JSON。'
+
+/** 整份重建时：最近这些章的纪要多带些字，更早的只带一句 */
+const REBUILD_RECENT = 30
+const REBUILD_SUMMARY_RECENT = 200
+const REBUILD_SUMMARY_OLD = 80
+/** 全部纪要 / 事件时间线各带入多少字（超了先砍更早的纪要、再砍更早的事件，最近的留下） */
+const REBUILD_SUMMARIES_MAX = 18000
+const REBUILD_EVENTS_MAX = 6000
+/** 重建结果比旧梗概短过这个比例就不采纳：多半是模型偷懒只写了个骨架，换了反而更糟 */
+const REBUILD_MIN_RATIO = 0.5
 
 const RECAP_JSON_HINT =
   '{"plot":"主线脉络","foreshadowsOpen":"已埋未回收的伏笔","foreshadowsResolved":"已回收的伏笔","relations":"人物关系","timePlace":"时间地点"}'
@@ -435,4 +447,189 @@ ${text}`,
     text = clip(text, RECAP_HARD_LIMIT)
   }
   return text
+}
+
+// ── 整份重建（巩固任务，阶段三） ──────────────────────────────────────────────
+
+/** 重建的结果：ok=false 时 reason 说明为什么没做成 / 不合格，调用方保留旧梗概 */
+export interface RecapRebuild {
+  ok: boolean
+  /** ok 时：新梗概的字数（不计空白）与覆盖到的章数 */
+  chars: number
+  covers: number
+  /** ok 时：重建结果与旧梗概一字不差就没有换 */
+  changed: boolean
+  reason: string
+}
+
+/** 五段里至少这几段有内容才算一份完整的梗概（主线脉络必须有） */
+function acceptableRecap(res: RecapJson): boolean {
+  const filled = [
+    res.plot,
+    res.foreshadowsOpen,
+    res.foreshadowsResolved,
+    res.relations,
+    res.timePlace
+  ].filter((s) => str(s).length > 0).length
+  return str(res.plot).length > 0 && filled >= 3
+}
+
+/** 全部章节纪要：最近的章多带些字、更早的只带一句；超限先砍更早的（第 1 章是故事的起点，总留着） */
+function rebuildSummaries(chapters: ChapterAt[]): string {
+  const lineOf = (c: ChapterAt): string => {
+    const body = c.summary.trim()
+    const limit =
+      c.pos > chapters.length - REBUILD_RECENT ? REBUILD_SUMMARY_RECENT : REBUILD_SUMMARY_OLD
+    return `第${c.pos}章《${c.title}》：${body ? clip(body, limit) : '（无纪要）'}`
+  }
+  const lines = chapters.map(lineOf)
+  const keep = new Array<boolean>(lines.length).fill(true)
+  let total = lines.reduce((n, l) => n + l.length, 0)
+  const recentFrom = chapters.length - REBUILD_RECENT
+  for (let i = 1; total > REBUILD_SUMMARIES_MAX && i < recentFrom; i++) {
+    total -= lines[i]?.length ?? 0
+    keep[i] = false
+  }
+  return lines.filter((_, i) => keep[i]).join('\n')
+}
+
+/** 事件时间线：从最新的事件往回装，装到上限为止（最近的留给写手最有用） */
+function rebuildTimeline(chapters: ChapterAt[]): string {
+  const recent = chapters.slice(-REBUILD_RECENT)
+  const pos = new Map(recent.map((c) => [c.id, c.pos]))
+  const lines = store.listEvents(recent.map((c) => c.id)).map((e) => {
+    const kind =
+      e.kind === 'relation'
+        ? '关系变化'
+        : e.kind === 'place'
+          ? '地点转移'
+          : e.kind === 'foreshadow'
+            ? '伏笔'
+            : '事件'
+    return `第${pos.get(e.chapterId) ?? '?'}章〔${kind}〕${clip(e.description, 120)}${
+      e.characters.length ? `（人物：${e.characters.join('、')}）` : ''
+    }`
+  })
+  const out: string[] = []
+  let used = 0
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const l = lines[i] ?? ''
+    if (used + l.length > REBUILD_EVENTS_MAX) break
+    out.unshift(l)
+    used += l.length
+  }
+  return out.join('\n')
+}
+
+function rebuildCall(
+  lineId: string,
+  chapters: ChapterAt[]
+): {
+  slot: 'utility'
+  system: string
+  user: string
+  jsonHint: string
+  maxTokens: number
+} {
+  const running = store.getRunningMemory(lineId)
+  return {
+    slot: 'utility',
+    system: `${REBUILD_ROLE}
+你维护一部小说的「前情梗概」，供主智能体和写作子智能体随时查阅。这次不合并新章，而是把全书到目前为止的梗概整份重建一遍。这是长期记忆，准确性第一。
+
+## 铁律
+- 只依据给定材料：章节纪要与事件时间线。材料里没有的，不写、不推测、不补细节、不编人名地名数字。
+- 事件时间线是系统按正文逐句核对过的；纪要与它冲突时以事件为准，旧的前情梗概只作参考。
+- 人名、地名、称呼、数字照材料原样。
+- 固定四段，每段用紧凑的条目写（谁做了什么、导致什么）：
+  - plot 主线脉络：到目前为止的故事主线，按因果顺序，早期的事可以压成一两句。
+  - foreshadowsOpen 已埋未回收的伏笔：每条写「伏笔—现状」。
+  - foreshadowsResolved 已回收的伏笔：每条写「伏笔—怎么回收的」。
+  - relations 人物关系：主要人物两两之间的现状（同盟、敌对、亲属、债务等）。
+  - timePlace 时间地点：最新一章结尾时的时间、地点、在场人物与局面。`,
+    user: `〔全部章节纪要〕（共 ${chapters.length} 章；纪要经系统对照原文校对过）
+${rebuildSummaries(chapters)}
+
+〔事件时间线〕（最近 ${Math.min(chapters.length, REBUILD_RECENT)} 章）
+${rebuildTimeline(chapters)}${
+  running
+    ? `\n\n〔旧的前情梗概〕（只作参考，可能与纪要 / 事件有出入；以纪要和事件为准）\n${running.content}`
+    : ''
+}
+
+输出重建后的完整前情梗概，合计不超过 ${RECAP_SOFT_LIMIT} 字。`,
+    jsonHint: RECAP_JSON_HINT,
+    maxTokens: 4000
+  }
+}
+
+/**
+ * 整份重建本线的前情梗概（巩固任务调用）：全部章节纪要 + 事件时间线 → 新梗概，盖到最新一章。
+ * 重建失败、或产出不合格（空 / 结构残缺 / 比旧的短太多）就保留旧的。不抛错，结果看返回值。
+ * 同线串行：先等在跑的合并循环收尾，重建期间挡住新的合并，结束后把被挡下的（新章 / 改稿登记）接着并掉。
+ */
+export async function rebuildRunningRecap(
+  lineId: string,
+  signal?: AbortSignal
+): Promise<RecapRebuild> {
+  for (let p = inflight.get(lineId); p; p = inflight.get(lineId)) await p
+  if (!store.getLine(lineId))
+    return { ok: false, chars: 0, covers: 0, changed: false, reason: '线已不存在' }
+  const chapters = store.effectiveChapters(lineId).map((c, i) => ({ ...c, pos: i + 1 }))
+  const last = chapters.at(-1)
+  if (!last) return { ok: false, chars: 0, covers: 0, changed: false, reason: '还没有章节' }
+  active.add(lineId)
+  try {
+    const epoch = dbEpoch()
+    const rebuildsBefore = rebuilds.get(lineId) ?? 0
+    const res = await callJson<RecapJson>({ ...rebuildCall(lineId, chapters), signal })
+    const old = store.getRunningMemory(lineId)
+    if (!acceptableRecap(res)) {
+      console.warn('[recap] 前情梗概重建：模型产出不合格（空 / 结构残缺），保留原有的')
+      return {
+        ok: false,
+        chars: 0,
+        covers: 0,
+        changed: false,
+        reason: '模型产出不合格（空 / 结构残缺）'
+      }
+    }
+    const content = await fitRecap(renderRecap(res) ?? '')
+    if (old && textLen(content) * (1 / REBUILD_MIN_RATIO) < textLen(old.content)) {
+      console.warn(
+        `[recap] 前情梗概重建：新梗概只有 ${textLen(content)} 字、不足旧梗概的一半，像是只写了个骨架，保留原有的`
+      )
+      return { ok: false, chars: 0, covers: 0, changed: false, reason: '新梗概过于简略' }
+    }
+    // 调模型期间恢复过备份（库被换掉）、线被删、本线又被安排重建（改到它也继承的章）：结果作废
+    if (epoch !== dbEpoch() || !store.getLine(lineId))
+      return { ok: false, chars: 0, covers: 0, changed: false, reason: '期间库被换过或线已不在' }
+    if ((rebuilds.get(lineId) ?? 0) !== rebuildsBefore)
+      return {
+        ok: false,
+        chars: 0,
+        covers: 0,
+        changed: false,
+        reason: '期间章节被改动，下次取写作上下文时重建'
+      }
+    const changed = !old || old.content !== content
+    if (changed)
+      store.upsertRunningMemory({ lineId, content, toOrder: last.pos, lastChapterId: last.id })
+    // 重建用的就是各章现下的纪要：之前登记的「纪要已更正」都已经在梗概里了
+    pendingCorrections.get(lineId)?.clear()
+    console.log(
+      `[recap] 前情梗概已整份重建：覆盖到第 ${last.pos} 章，${textLen(content)} 字${
+        changed ? '' : '（与原有内容一致）'
+      }（line=${lineId.slice(0, 8)}）`
+    )
+    return { ok: true, chars: textLen(content), covers: last.pos, changed, reason: '' }
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err)
+    console.warn(`[recap] 前情梗概重建失败，保留原有的（line=${lineId.slice(0, 8)}）：${reason}`)
+    return { ok: false, chars: 0, covers: 0, changed: false, reason }
+  } finally {
+    active.delete(lineId)
+    // 重建期间被挡下的合并（新章 / 改稿 / 更正登记）现在接着做；没有待办就不会调模型
+    scheduleStoryRecap(lineId)
+  }
 }

@@ -576,6 +576,15 @@ const SIDE_ROUTES = [
     // 巩固任务（阶段三，审计出完报告后）：这套不走审计的巩固，回空即可
     mark: '你是设定巩固员',
     text: JSON.stringify({ inconsistencies: [], newCards: [] })
+  },
+  {
+    // 巩固时整份重建前情梗概（阶段三）：给一份合格的（主线脉络非空、至少三段有内容），免得被当成不合格丢掉
+    mark: '你是前情梗概重建员',
+    text: JSON.stringify({
+      plot: '林岸雾夜藏身雾津港七号泊位，藏进蔗糖筐随货船离港。',
+      relations: '林岸与蓑衣老船工：同行但互相警惕。',
+      timePlace: '夜，离港的货船蔗糖舱。'
+    })
   }
 ]
 /** 请求的 system 提示（没有或解析失败回空串） */
