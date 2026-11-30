@@ -528,7 +528,7 @@ let served = 0
 const failTimes = (process.env.STUB_FAIL_TIMES ?? '').split(',').filter(Boolean).map(Number)
 // 旁路：后台记忆调用（章后合并前情梗概 / 改稿后重写章纪要 / 章后抽事件时间线）与 agent 主链路并发到达，
 // 不能吃队列——按系统提示首行的身份直接应答，不占队列、不计调用序号。
-// 身份行定义在 src/main/director/storyRecap.ts、src/main/director/archive.ts 与 src/main/director/consolidate.ts，改了要同步这里。
+// 身份行定义在 src/main/director/storyRecap.ts、src/main/director/archive.ts、src/main/director/consolidate.ts、src/main/director/consolidation.ts 与 src/main/director/styleProfile.ts，改了要同步这里。
 const SIDE_ROUTES = [
   {
     mark: '你是前情梗概维护员',

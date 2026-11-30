@@ -64,7 +64,7 @@ const NEW_TEXT = REWRITE_PARAS.join('\n\n')
 
 // ── 桩：按 system 身份行路由（后台记忆调用旁路应答；写手与主智能体各吃各的队列） ──
 
-/** 身份行定义在 src/main/agent/writer.ts、src/main/director/storyRecap.ts、src/main/director/archive.ts 与 src/main/director/consolidate.ts，改了要同步这里 */
+/** 身份行定义在 src/main/agent/writer.ts、src/main/director/storyRecap.ts、src/main/director/archive.ts、src/main/director/consolidate.ts、src/main/director/consolidation.ts 与 src/main/director/styleProfile.ts，改了要同步这里 */
 const WRITER_MARK = '你是写作子智能体'
 const SIDE = [
   [
