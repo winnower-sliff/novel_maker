@@ -17,9 +17,12 @@ import { dataDir } from './paths.js'
  *   「第 N 章」按请求的线用有效章序列现算，不落库（各线章序号从 1 重排，存了反而会错）
  * - character_knowledge: 人物「已知清单」（谁在哪一章得知了什么）。人物挂线（分叉时深拷贝），
  *   所以清单也挂线：分叉时只带走分叉点之前那些章带来的所知
- * - archive_marks: 每章的事件抽取记录（正文哈希）：正文没变就不再重复调模型，变了（改稿）才重抽
+ * - archive_marks: 每章的事件抽取记录（正文哈希）：正文没变就不再重复调模型，变了（改稿）才重抽；
+ *   另记纪要校对指纹 summary_hash（长期记忆阶段三：纪要对照原文校对过没有）与校对前的旧纪要 summary_prev（留痕）
  * - characters.aliases: 人物别称（正文里对这个人的称呼，抽事件时记下、只增不删）——只是检索与简报匹配用的线索，
  *   不是人物的所知，所以整份跟着人物副本走（分叉时不按分叉点截断）
+ * - books.style_profile: 文风画像（JSON；'' = 还没有）。每本书一份：确定性统计 + 模型提炼的要点，
+ *   巩固任务时刷新，给写作子智能体与审读当「本书既有文风」的参照，不覆盖作者的文风设置
  */
 
 let db: DatabaseSync | null = null
@@ -28,7 +31,8 @@ let db: DatabaseSync | null = null
 // 2：memories 加 kind / last_chapter_id（前情梗概改为合并式）
 // 3：events / character_knowledge / archive_marks 三张新表（全书档案：事件时间线与人物已知清单）
 // 4：characters 加 aliases（人物别称）
-const SCHEMA_VERSION = 4
+// 5：archive_marks 加 summary_hash / summary_prev（纪要校对指纹与旧纪要留痕），books 加 style_profile（文风画像）
+const SCHEMA_VERSION = 5
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS books (
@@ -46,6 +50,7 @@ CREATE TABLE IF NOT EXISTS books (
   plan_mode INTEGER DEFAULT 0,
   active_line_id TEXT DEFAULT '',
   archived INTEGER DEFAULT 0,
+  style_profile TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -210,7 +215,9 @@ CREATE TABLE IF NOT EXISTS character_knowledge (
 CREATE TABLE IF NOT EXISTS archive_marks (
   chapter_id TEXT PRIMARY KEY REFERENCES chapters(id) ON DELETE CASCADE,
   content_hash TEXT NOT NULL,
-  at INTEGER NOT NULL
+  at INTEGER NOT NULL,
+  summary_hash TEXT NOT NULL DEFAULT '',
+  summary_prev TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_chapters_line ON chapters(line_id, order_no);
@@ -299,6 +306,9 @@ function migrate(d: DatabaseSync): void {
   }
   // 设定卡结构化数据（对象数组渲染成表格）
   if (!tableCols('cards').has('data')) d.exec("ALTER TABLE cards ADD COLUMN data TEXT DEFAULT '{}'")
+  // 文风画像（长期记忆阶段三）：存量书起初没有画像，第一次巩固任务时按已有正文算出来
+  if (!cols.has('style_profile'))
+    d.exec("ALTER TABLE books ADD COLUMN style_profile TEXT NOT NULL DEFAULT ''")
   // 人设卡平铺（用户决策：card 拆成 tags+data，冷热分离）：旧 card 列整体改名 data，内容原样保留
   const charCols = tableCols('characters')
   if (charCols.has('card') && !charCols.has('data'))
@@ -321,6 +331,12 @@ function migrate(d: DatabaseSync): void {
     d.exec("ALTER TABLE memories ADD COLUMN kind TEXT NOT NULL DEFAULT 'legacy'")
   if (!memCols.has('last_chapter_id'))
     d.exec("ALTER TABLE memories ADD COLUMN last_chapter_id TEXT NOT NULL DEFAULT ''")
+  // 纪要校对指纹与旧纪要留痕（长期记忆阶段三）：存量章的指纹为空 = 没校对过，后台补建时逐章校对
+  const markCols = tableCols('archive_marks')
+  if (!markCols.has('summary_hash'))
+    d.exec("ALTER TABLE archive_marks ADD COLUMN summary_hash TEXT NOT NULL DEFAULT ''")
+  if (!markCols.has('summary_prev'))
+    d.exec("ALTER TABLE archive_marks ADD COLUMN summary_prev TEXT NOT NULL DEFAULT ''")
 }
 
 /** 灾难恢复快照（删书/删线前调用，D4）。VACUUM INTO 不覆盖已存在文件——文件名带时分秒，同秒冲突加序号 */
