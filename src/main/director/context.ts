@@ -8,7 +8,8 @@ import {
   listCards,
   listCharacters,
   listForeshadows,
-  listMemories
+  listMemories,
+  mentionsCharacter
 } from '../store.js'
 import { knowledgeText } from './archive.js'
 
@@ -59,6 +60,7 @@ function cardText(card: Card): string {
   return parts.join('\n')
 }
 
+/** 人物现状一行：有别称的带出来（正文里叫他「船娘」时，写手才知道这里列的柳三娘就是那个人） */
 function characterText(c: Character): string {
   const st = Object.entries(c.state)
     .filter(([, v]) => v)
@@ -67,7 +69,7 @@ function characterText(c: Character): string {
   const rel = c.relations.length
     ? `；关系：${c.relations.map((r) => `${r.to}(${r.label})`).join('、')}`
     : ''
-  return `【${c.name}】${c.role ? `（${c.role}）` : ''}${st ? ` 状态：${st}` : ''}${rel}`
+  return `【${c.name}】${c.role ? `（${c.role}）` : ''}${c.aliases.length ? `（又称：${c.aliases.join('、')}）` : ''}${st ? ` 状态：${st}` : ''}${rel}`
 }
 
 /** 出场人物的人设（data）+ 现状（state）+ 关系 + 已知清单（人物「知道 / 不知道」的边界） */
@@ -126,15 +128,13 @@ function renderRelated(related: RelatedMemory, byFocus: boolean): string[] {
 }
 
 /**
- * 本章出场人物：按大纲/交代里点名的人物挑（名字或定位被提到），
+ * 本章出场人物：按大纲/交代里点名的人物挑（本名、别称或定位被提到——简报里写「船娘」也算点到柳三娘），
  * 不足时补钉选人物；一个都没点名时至少带前两位（主角人设是人物不跑偏的地基）。
  */
 function pickCharacters(lineId: string, text: string): Character[] {
   const all = listCharacters(lineId)
   const named = text
-    ? all.filter(
-        (c) => (c.name.length >= 2 && text.includes(c.name)) || (c.role && text.includes(c.role))
-      )
+    ? all.filter((c) => mentionsCharacter(text, c) || (c.role && text.includes(c.role)))
     : []
   const fill = all.filter((c) => c.pinned && !named.includes(c))
   const picked = [...named, ...fill].slice(0, MAX_FOCUS_CHARACTERS)

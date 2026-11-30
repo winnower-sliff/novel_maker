@@ -1,6 +1,9 @@
-// 全书档案冒烟（长期记忆阶段二 A）：旧库迁移后旧数据都在、入书后事件落库且原句校验、人物已知清单（追加 / 去重 / 上限）、
+// 全书档案冒烟（长期记忆阶段二）：旧库迁移后旧数据都在、入书后事件落库且原句校验、人物已知清单（追加 / 去重 / 上限）、
 // 分词检索命中带章号与出处、短词 LIKE 兜底、只在纪要或标题里命中的标注、改稿后重抽与索引更新、删末章同步删、
 // 分叉线的章序号与所知继承、相关前情注入、没有 FTS5 时的兜底打分、抽取失败不崩且冷却。
+// 阶段二补强：人物别称（抽取记下并逐字核对、按本名查到用别称写的段落并带标注、相关前情认得出别称、分叉带走、只增不删）、
+// 已知清单必答与补问（最多一次、仍为空只记日志、原句照旧核对）、丢弃原句进日志、摘句必须人物 × 关键词同段共现、
+// v3 库带着档案数据升到 v4 一行不少。
 // 不起 dist 服务——直接调 dist 里的模块，模型请求打到本进程内的桩（端口 3978）。
 // 须先 npm run build（冒烟打的是 dist）。
 
@@ -35,6 +38,22 @@ const ok = (name, cond) => {
   else failed++
   console.log(`  ${cond ? '✓' : '✗'} ${name}`)
 }
+/** 跑一段并收走期间的 warn / log（日志留痕的断言用）；跑完原样还回去，断言放在外面写 */
+const captureLogs = async (fn) => {
+  const warn = console.warn
+  const log = console.log
+  const warnings = []
+  const logs = []
+  console.warn = (...args) => warnings.push(args.join(' '))
+  console.log = (...args) => logs.push(args.join(' '))
+  try {
+    await fn()
+  } finally {
+    console.warn = warn
+    console.log = log
+  }
+  return { warnings, logs }
+}
 const url = (file) => pathToFileURL(join(root, 'dist/main', file)).href
 const dbMod = await import(url('db.js'))
 const store = await import(url('store.js'))
@@ -48,13 +67,22 @@ const CONTENT_2 =
 const SUMMARY_2 = '老船工点破悬赏。'
 const CONTENT_3 = '来人穿着一身灰色的袍子，站在船头不肯坐下。'
 const SUMMARY_3 = '灰袍人现身。'
+// 阶段二补强的样本：船娘 / 三娘 = 柳三娘的别称，艄公 = 阿大、阿二的别称；第 A 章通篇不出现这几个本名——
+// 这些别称都是这一章才报上来的，补问的「出场人物 ≥2」要把它们算进去才数得够
+const CONTENT_A =
+  '船娘把橹一横，拦在沈青梧跟前。\n\n「三娘的船，不渡空手的人。」她把乌篷船的缆绳系上了桩。\n\n两个艄公从跳板上退开，让出一条道，口里唤她梢婆。'
+const CONTENT_B = '柳三娘把乌篷船撑到对岸，收了三文钱。\n\n沈青梧在船头看了一路。'
+// 摘句规则用：第 1 段只有人物、第 3 段只有「码头」、第 4 段只有「乌篷船」，都凑不成「人物 × 关键词」或「两个关键词」
+const CONTENT_C =
+  '沈青梧回到渡口，把湿透的外袍拧了拧。\n\n沈青梧想起乌篷船夜里不走的事，转身去了码头。\n\n码头上的灯笼一盏一盏灭了。\n\n乌篷船的缆绳松了。'
 
-// ── ① 旧结构造库：先用现行代码建一个全新库，再把阶段二加的表全删掉、版本号退回 2，灌入旧数据 ──
+// ── ① 旧结构造库：先用现行代码建一个全新库，再把阶段二加的表全删掉、人物别称列删掉、版本号退回 2，灌入旧数据 ──
 dbMod.getDb()
 dbMod.closeDb()
 const raw = new DatabaseSync(join(DATA, 'novel.db'))
 for (const t of ['archive_marks', 'character_knowledge', 'events'])
   raw.exec(`DROP TABLE IF EXISTS ${t}`)
+raw.exec('ALTER TABLE characters DROP COLUMN aliases')
 raw.exec('PRAGMA user_version = 2')
 raw
   .prepare(
@@ -99,8 +127,11 @@ raw.close()
 // ── 本进程内的模型桩：按系统提示的身份应答 ──────────────────────────────────
 const seen = []
 let archiveCalls = 0
+let knowledgeCalls = 0
 /** 下一次（或接下来几次）抽取调用的应答；空则按章题给默认应答 */
 const archiveQueue = []
+/** 已知清单补问（身份行「你是人物所知记录员」）的应答；空则回空清单 */
+const knowledgeQueue = []
 const defaultArchive = (user) => {
   // 第 1 章：一条合规（带林晚的「得知」）、一条原句对不上（丢弃）、一条得知者不在人物表（不记）
   if (user.includes('《渡口》'))
@@ -169,6 +200,9 @@ const llm = createServer((req, res) => {
       archiveCalls += 1
       const next = archiveQueue.shift()
       text = JSON.stringify(next ?? defaultArchive(user))
+    } else if (system.includes('你是人物所知记录员')) {
+      knowledgeCalls += 1
+      text = JSON.stringify(knowledgeQueue.shift() ?? { learned: [] })
     } else if (system.includes('你是前情梗概维护员')) {
       text = JSON.stringify({ plot: '林晚捡到黑陶罐，随船离港。', timePlace: '夜，货船。' })
     } else if (system.includes('你是章纪要维护员')) {
@@ -206,8 +240,16 @@ try {
     '新表 events / character_knowledge / archive_marks 就位',
     ['events', 'character_knowledge', 'archive_marks'].every((t) => tables.includes(t))
   )
-  ok('结构版本号升到 3', db.prepare('PRAGMA user_version').get().user_version === 3)
-  const count = (t) => db.prepare(`SELECT count(*) AS n FROM ${t}`).get().n
+  ok('结构版本号升到 4', db.prepare('PRAGMA user_version').get().user_version === 4)
+  ok(
+    '人物表补了别称列 aliases，存量人物起初没有别称',
+    db
+      .prepare('PRAGMA table_info(characters)')
+      .all()
+      .some((c) => c.name === 'aliases') && store.getCharacter('old-p1')?.aliases.length === 0
+  )
+  // 换库（closeDb 再开）后旧句柄失效：每次现取
+  const count = (t) => dbMod.getDb().prepare(`SELECT count(*) AS n FROM ${t}`).get().n
   ok(
     '旧数据一行不少（书 1 / 线 1 / 章 3 / 人物 1 / 卡 1 / 伏笔 1 / 记忆 1）',
     count('books') === 1 &&
@@ -242,8 +284,10 @@ try {
     '迁移后的旧章「没抽过」，补建会带上它',
     store.unarchivedChapters(store.listChapters(main)).length === 3
   )
-  archive.scheduleEventExtraction(main)
-  await archive.eventExtractionSettled()
+  const first = await captureLogs(async () => {
+    archive.scheduleEventExtraction(main)
+    await archive.eventExtractionSettled()
+  })
   const events = store.listEvents(['old-ch1', 'old-ch2', 'old-ch3'])
   const ch1Events = events.filter((e) => e.chapterId === 'old-ch1')
   ok(
@@ -251,7 +295,38 @@ try {
     archiveCalls === 3 &&
       seen.find((s) => s.system.includes('全书档案维护员'))?.user.includes('《灰袍人》')
   )
+  ok('已知清单有内容时不补问（补问 0 次）', knowledgeCalls === 0)
+  ok(
+    '抽取提示词：必记类别、别称、已知清单必答、3-10 条都写明了',
+    seen
+      .filter((s) => s.system.includes('全书档案维护员'))
+      .every(
+        (s) =>
+          s.system.includes('必记的类别') &&
+          s.system.includes('新出场的人物') &&
+          s.system.includes('## aliases') &&
+          s.system.includes('必答项') &&
+          s.system.includes('得知对方的姓名') &&
+          s.system.includes('3-10 条')
+      )
+  )
   ok('第 1 章落库 2 条事件（原句对不上正文的那条被丢弃）', ch1Events.length === 2)
+  ok(
+    '丢弃的事件留痕：描述 + 所引原句 + 原因都在日志里',
+    first.warnings.some(
+      (w) =>
+        w.includes('[archive] 第 1 章丢弃一条事件') &&
+        w.includes('原句对不上正文') &&
+        w.includes('这条的原句是编的') &&
+        w.includes('林晚在码头上买了一把新伞。')
+    )
+  )
+  ok(
+    '「得知」的人物不在人物表里：不记，也留痕',
+    first.warnings.some(
+      (w) => w.includes('不在人物表里，不记') && w.includes('查无此人｜不在人物表的人不记')
+    )
+  )
   ok(
     '事件字段齐全：类型 / 涉及人物 / 地点 / 描述 / 原句逐字在正文里',
     ch1Events[0]?.kind === 'foreshadow' &&
@@ -560,7 +635,392 @@ try {
       .length === 0
   )
 
-  // ── ⑩ 抽取失败：只记日志、不崩、进入冷却；已有的档案不动 ──
+  // ── ⑩ 阶段二补强：别称（抽取记下并逐字核对、检索与相关前情认人、分叉带走、只增不删）、已知清单补问、摘句必须关键词共现 ──
+  store.activateLine(book.id, main)
+  const liu = store.saveCharacter({ lineId: main, name: '柳三娘', role: '渡口船家' })
+  const aDa = store.saveCharacter({ lineId: main, name: '阿大', role: '船工' })
+  const aEr = store.saveCharacter({ lineId: main, name: '阿二', role: '船工' })
+  const shen = store.saveCharacter({ lineId: main, name: '沈青梧', role: '主角' })
+  const lastOfMain = store.listChapters(main).at(-1)?.id ?? ''
+  const chA = store.insertChapter({
+    lineId: main,
+    parentChapterId: lastOfMain,
+    title: '渡口',
+    content: CONTENT_A,
+    summary: '',
+    meta: {}
+  })
+  const chB = store.insertChapter({
+    lineId: main,
+    parentChapterId: chA.id,
+    title: '夜船',
+    content: CONTENT_B,
+    summary: '',
+    meta: {}
+  })
+  const chC = store.insertChapter({
+    lineId: main,
+    parentChapterId: chB.id,
+    title: '码头',
+    content: CONTENT_C,
+    summary: '',
+    meta: {}
+  })
+  const posOf = (id) => store.effectiveChapters(main).findIndex((c) => c.id === id) + 1
+  /** 第 A 章的抽取应答：一条事件、没有任何「得知」（触发补问）、一组称呼（对的错的都有） */
+  const answerA = {
+    events: [
+      {
+        type: 'event',
+        characters: ['船娘', '沈青梧'],
+        place: '渡口',
+        desc: '船娘拦住沈青梧',
+        evidence: '船娘把橹一横，拦在沈青梧跟前',
+        learned: []
+      }
+    ],
+    aliases: [
+      { character: '柳三娘', alias: '船娘' },
+      { character: '柳三娘', alias: '船娘' },
+      { character: '柳三娘', alias: '三娘' },
+      { character: '柳三娘', alias: '柳三娘' },
+      { character: '柳三娘', alias: '三嫂' },
+      { character: '柳三娘', alias: '船' },
+      { character: '查无此人', alias: '船娘' },
+      { character: '林晚', alias: '沈青梧' },
+      { character: '船娘', alias: '梢婆' },
+      { character: '阿大', alias: '艄公' },
+      { character: '阿二', alias: '艄公' }
+    ]
+  }
+  // 新的先抽：C → B → A
+  archiveQueue.push(
+    {
+      events: [
+        {
+          type: 'place',
+          characters: ['沈青梧'],
+          place: '码头',
+          desc: '沈青梧去了码头',
+          evidence: '沈青梧想起乌篷船夜里不走的事，转身去了码头',
+          learned: [{ character: '沈青梧', fact: '乌篷船夜里不走' }]
+        }
+      ]
+    },
+    {
+      events: [
+        {
+          type: 'place',
+          characters: ['柳三娘'],
+          place: '对岸',
+          desc: '柳三娘撑船到对岸',
+          evidence: '柳三娘把乌篷船撑到对岸',
+          learned: [{ character: '沈青梧', fact: '撑船的是柳三娘' }]
+        }
+      ]
+    },
+    answerA
+  )
+  knowledgeQueue.push({
+    learned: [
+      {
+        character: '沈青梧',
+        fact: '船娘的船不渡空手的人',
+        evidence: '「三娘的船，不渡空手的人。」'
+      },
+      {
+        character: '查无此人',
+        fact: '不在人物表的人不记',
+        evidence: '船娘把橹一横，拦在沈青梧跟前'
+      },
+      { character: '沈青梧', fact: '原句对不上的不记', evidence: '这句话正文里没有。' }
+    ]
+  })
+  const aliasRun = await captureLogs(async () => {
+    archive.scheduleEventExtraction(main)
+    await archive.eventExtractionSettled()
+  })
+  const aliasesOf = (id) => JSON.stringify(store.getCharacter(id)?.aliases)
+  ok(
+    '别称落库：逐字在正文里的记下、去重；林晚没被安上别人的本名',
+    aliasesOf(liu.id) === JSON.stringify(['船娘', '三娘']) &&
+      aliasesOf(store.getCharacter('old-p1').id) === '[]'
+  )
+  ok(
+    '同一个别称给了两个人物：各记各的，不强行判归属',
+    aliasesOf(aDa.id) === JSON.stringify(['艄公']) && aliasesOf(aEr.id) === JSON.stringify(['艄公'])
+  )
+  ok(
+    '没过核对的称呼不记并留痕：正文里没有的、太短的、不在人物表的、是别人本名的、把别称当人名的',
+    aliasRun.warnings.some(
+      (w) =>
+        w.includes('[archive] 第 5 章有 5 个称呼没过核对') &&
+        w.includes('柳三娘→三嫂（本章正文里没有这个字样）') &&
+        w.includes('柳三娘→船（不足 2 字）') &&
+        w.includes('查无此人→船娘（不在人物表里）') &&
+        w.includes('林晚→沈青梧（是人物表里的本名）') &&
+        w.includes('船娘→梢婆（不在人物表里）')
+    )
+  )
+  ok(
+    '记下别称时写一行日志',
+    aliasRun.logs.some(
+      (l) => l.includes('[archive]') && l.includes('记下别称：') && l.includes('柳三娘→船娘')
+    )
+  )
+  ok(
+    '整章没抽到「得知」、出场人物不少于两人（按本名和这一章才报上来的别称数）：补问一次（身份行与抽取分开），带整章正文与人物表',
+    knowledgeCalls === 1 &&
+      seen
+        .filter((s) => s.system.startsWith('你是人物所知记录员'))
+        .every((s) => s.user.includes(CONTENT_A) && s.user.includes('〔人物表〕'))
+  )
+  ok(
+    '补问的「得知」原句照旧核对：对得上的落成一条「X得知：…」事件并进已知清单，对不上的留痕',
+    store
+      .listEvents([chA.id])
+      .some(
+        (e) =>
+          e.description === '沈青梧得知：船娘的船不渡空手的人' &&
+          e.evidence === '「三娘的船，不渡空手的人。」' &&
+          e.characters.join() === '沈青梧'
+      ) &&
+      store
+        .listKnowledge([shen.id])
+        .get(shen.id)
+        ?.some((k) => k.chapterId === chA.id && k.fact === '船娘的船不渡空手的人') &&
+      aliasRun.warnings.some(
+        (w) =>
+          w.includes('补问的「得知」有 2 条没过核对') &&
+          w.includes('查无此人｜') &&
+          w.includes('原句对不上正文')
+      )
+  )
+
+  // 检索：按本名查到用别称写的段落并带标注，按别称查到本名也一样
+  const tagged = (data, tag) => data.split('\n').filter((l) => l.startsWith(tag))
+  const posA = posOf(chA.id)
+  const posB = posOf(chB.id)
+  const posC = posOf(chC.id)
+  const byName = searchProject(main, '柳三娘')
+  ok(
+    '按本名查：用别称写的那章也命中，排在本名原样命中之后，标明「该段以『船娘』称呼」',
+    JSON.stringify(contentRows(byName.data)) ===
+      JSON.stringify([`[正文] 第${posB}章《夜船》`, `[正文] 第${posA}章《渡口》`]) &&
+      tagged(byName.data, '[正文]')[1]?.includes('（该段以『船娘』称呼）')
+  )
+  ok(
+    '开头写明展开成了哪些称呼；按别称写的事件行也标注',
+    byName.data.includes('连同称呼一起找：船娘（=柳三娘）、三娘（=柳三娘）') &&
+      tagged(byName.data, '[事件]').some(
+        (l) => l.includes('船娘拦住沈青梧') && l.includes('（该条以『船娘』称呼）')
+      ) &&
+      !tagged(byName.data, '[事件]')
+        .find((l) => l.includes('柳三娘撑船到对岸'))
+        ?.includes('称呼）')
+  )
+  ok('人物行带「又称」', byName.data.includes('[人物] 柳三娘（又称：船娘、三娘） (id='))
+  ok(
+    '没有 FTS5 时（LIKE + 内存打分）给出同样的章与顺序',
+    JSON.stringify(contentRows(searchProject(main, '柳三娘', { scan: true }).data)) ===
+      JSON.stringify(contentRows(byName.data))
+  )
+  const byAlias = searchProject(main, '船娘')
+  ok(
+    '按别称查：本名写的那章也命中，标明「以本名『柳三娘』称呼」',
+    JSON.stringify(contentRows(byAlias.data)) ===
+      JSON.stringify([`[正文] 第${posA}章《渡口》`, `[正文] 第${posB}章《夜船》`]) &&
+      tagged(byAlias.data, '[正文]')[1]?.includes('（该段以本名『柳三娘』称呼）') &&
+      byAlias.data.includes('连同称呼一起找：本名柳三娘')
+  )
+  const phrase = searchProject(main, '柳三娘的船')
+  ok(
+    '查询在正文里没有原样出现时：靠别称找到的段落照样列出并提示「没有原样出现」；本名写的那章按分词命中，不硬贴别称标注',
+    phrase.data.includes('在全部章节的正文里都没有原样出现') &&
+      !phrase.data.includes('上面只在标题或纪要里命中') &&
+      tagged(phrase.data, '[正文]').length === 2 &&
+      tagged(phrase.data, '[正文]')[0]?.includes('（该段以『船娘』称呼）') &&
+      !tagged(phrase.data, '[正文]')[1]?.includes('称呼）')
+  )
+  const eventsByName = searchProject(main, '柳三娘', { scope: 'events' })
+  ok(
+    'scope=events：按别称写的事件（人物：船娘）也查得到',
+    tagged(eventsByName.data, '[事件]').length === 3 &&
+      tagged(eventsByName.data, '[事件]').some((l) => l.includes('船娘拦住沈青梧'))
+  )
+  ok(
+    '工具同款：search_project 带标注；get_character 按别称也认并多一段〔别称〕；list_characters 的 q 认别称',
+    execTool('search_project', { q: '柳三娘' }, { bookId: book.id }).data.includes(
+      '（该段以『船娘』称呼）'
+    ) &&
+      execTool('get_character', { name: '船娘' }, { bookId: book.id }).data.includes(
+        `〔别称〕船娘、三娘（正文里对他的其他称呼`
+      ) &&
+      execTool('list_characters', { q: '艄公', brief: true }, { bookId: book.id }).data.includes(
+        '阿大'
+      ) &&
+      execTool('list_characters', { q: '艄公', brief: true }, { bookId: book.id }).data.includes(
+        '阿二'
+      ) &&
+      !execTool('get_character', { name: '查无此人' }, { bookId: book.id }).ok
+  )
+  // 「艄公」是阿大、阿二共用的别称：读人设、改状态都不能替作者猜是哪一个
+  const stateBefore = JSON.stringify([
+    store.getCharacter(aDa.id)?.state,
+    store.getCharacter(aEr.id)?.state
+  ])
+  const sharedRead = execTool('get_character', { name: '艄公' }, { bookId: book.id })
+  const sharedPatch = execTool(
+    'patch_character_state',
+    { name: '艄公', patch: { note: '不该落库' } },
+    { bookId: book.id }
+  )
+  const sharedRefusal = (r) =>
+    !r.ok && ['阿大', '阿二', aDa.id, aEr.id, '共用的称呼'].every((s) => r.data.includes(s))
+  ok(
+    '别称撞名不下结论：get_character 与 patch_character_state 遇到多人共用的「艄公」都拒绝并列出人选，状态不动',
+    sharedRefusal(sharedRead) &&
+      sharedRefusal(sharedPatch) &&
+      JSON.stringify([store.getCharacter(aDa.id)?.state, store.getCharacter(aEr.id)?.state]) ===
+        stateBefore
+  )
+
+  // 相关前情：认得出简报里的别称；摘句必须人物 × 关键词同段共现
+  const mainChapters = store.effectiveChapters(main)
+  const named = ['船娘', '柳三娘', '三娘', '沈青梧']
+  const related = pickRelated(
+    main,
+    '船娘在渡口拦住沈青梧，想弄清乌篷船夜里为什么不走。',
+    mainChapters
+  )
+  ok(
+    '简报里写「船娘」：认出是柳三娘，按别称写的事件被挑出来',
+    related.events.some((x) => x.event.description === '船娘拦住沈青梧')
+  )
+  // 简报里的关键词（去掉人名）与出场人物：每条摘句都得同段同时有
+  const focusWords = searchIndex
+    .tokenize('船娘在渡口拦住沈青梧，想弄清乌篷船夜里为什么不走。')
+    .filter((w) => w.length >= 2 && !named.some((n) => n.includes(w) || w.includes(n)))
+  ok(
+    '摘句都是「人物 × 关键词」同段的（不是只按人物兜底）',
+    related.excerpts.length > 0 &&
+      related.excerpts.every(
+        (x) => named.some((n) => x.text.includes(n)) && focusWords.some((w) => x.text.includes(w))
+      ) &&
+      !related.excerpts.some((x) => x.text.includes('梢婆') || x.text.includes('看了一路'))
+  )
+  const aliasBrief = buildStoryBrief(book, main, {
+    text: '船娘在渡口拦住沈青梧，想弄清乌篷船夜里为什么不走。'
+  })
+  ok(
+    '写作简报：出场人物里带出了柳三娘的人设（按别称认的），人物现状标明「又称」',
+    aliasBrief.includes('【柳三娘】（渡口船家）（又称：船娘、三娘）') &&
+      aliasBrief.slice(aliasBrief.indexOf('## 本章出场人物')).includes('【柳三娘】')
+  )
+  const strict = pickRelated(main, '沈青梧去了码头吗', mainChapters)
+  ok(
+    '只有人物、没有简报关键词的段落不当摘句；人物 × 关键词同段的才要',
+    strict.excerpts.length === 1 &&
+      strict.excerpts[0]?.pos === posC &&
+      strict.excerpts[0]?.text.includes('码头') &&
+      !strict.excerpts.some((x) => x.text.includes('湿透的外袍'))
+  )
+  const twoKeys = pickRelated(main, '乌篷船和码头', mainChapters)
+  ok(
+    '没有人物时至少 2 个关键词同段：只含一个关键词的段落不当摘句',
+    twoKeys.excerpts.length === 1 &&
+      twoKeys.excerpts[0]?.text.includes('乌篷船') &&
+      twoKeys.excerpts[0]?.text.includes('码头') &&
+      !twoKeys.excerpts.some((x) => x.text.includes('缆绳松了') || x.text.includes('灯笼'))
+  )
+  ok(
+    '凑不出一条就不给：只有一个关键词又没有人物、或只有人物没有关键词',
+    pickRelated(main, '乌篷船', mainChapters).excerpts.length === 0 &&
+      pickRelated(main, '沈青梧回来了', mainChapters).excerpts.length === 0 &&
+      pickRelated(main, '沈青梧回来了', mainChapters).events.length > 0
+  )
+
+  // 补问仍为空：只记日志、不再追问；别称只增不删、把别称当人名写也能换回本名
+  dbMod.getDb().prepare('DELETE FROM archive_marks WHERE chapter_id = ?').run(chA.id)
+  archiveQueue.push({
+    events: answerA.events,
+    aliases: [
+      { character: '柳三娘', alias: '船娘' },
+      { character: '船娘', alias: '梢婆' }
+    ]
+  })
+  knowledgeQueue.push({ learned: [] })
+  const callsBeforeAgain = archiveCalls
+  const again = await captureLogs(async () => {
+    archive.scheduleEventExtraction(main)
+    await archive.eventExtractionSettled()
+  })
+  ok(
+    '补问最多一次：仍为空就只记一条日志，不再追问',
+    knowledgeCalls === 2 &&
+      archiveCalls === callsBeforeAgain + 1 &&
+      again.logs.some(
+        (l) => l.includes('[archive]') && l.includes('补问后已知清单仍为 0 条（出场人物：')
+      ) &&
+      !store
+        .listKnowledge([shen.id])
+        .get(shen.id)
+        ?.some((k) => k.chapterId === chA.id)
+  )
+  ok(
+    '别称只增不删、不重复；模型把别称当人名写时换回本名',
+    aliasesOf(liu.id) === JSON.stringify(['船娘', '三娘', '梢婆'])
+  )
+  ok(
+    '人物表一行带「又称」给模型看',
+    seen
+      .filter((s) => s.system.includes('全书档案维护员'))
+      .at(-1)
+      ?.user.includes('柳三娘（又称：船娘、三娘）')
+  )
+
+  // 分叉：别称跟着人物副本走
+  const aliasLine = store.forkLine(book.id, chA.id, '别称线')
+  ok(
+    '分叉时别称跟着人物副本走，新线上按本名也查得到用别称写的章',
+    aliasesOf(store.listCharacters(aliasLine.id).find((c) => c.name === '柳三娘')?.id ?? '') ===
+      JSON.stringify(['船娘', '三娘', '梢婆']) &&
+      searchProject(aliasLine.id, '柳三娘').data.includes('（该段以『船娘』称呼）')
+  )
+  store.activateLine(book.id, main)
+
+  // v3 库带着已有的档案数据升到 v4：补别称列，一行不少，升级前再留一份快照
+  const beforeUpgrade = {
+    books: count('books'),
+    lines: count('lines'),
+    chapters: count('chapters'),
+    characters: count('characters'),
+    events: count('events'),
+    character_knowledge: count('character_knowledge'),
+    archive_marks: count('archive_marks')
+  }
+  const snapshots = () =>
+    readdirSync(DATA).filter((f) => f.startsWith('backup-pre-migrate-')).length
+  const snapshotsBefore = snapshots()
+  dbMod.closeDb()
+  const raw3 = new DatabaseSync(join(DATA, 'novel.db'))
+  raw3.exec('ALTER TABLE characters DROP COLUMN aliases')
+  raw3.exec('PRAGMA user_version = 3')
+  raw3.close()
+  const db4 = dbMod.getDb()
+  ok(
+    'v3 → v4：版本号 4、别称列就位、书 / 线 / 章 / 人物 / 事件 / 所知 / 抽取记录一行不少、升级前又留了快照',
+    db4.prepare('PRAGMA user_version').get().user_version === 4 &&
+      db4
+        .prepare('PRAGMA table_info(characters)')
+        .all()
+        .some((c) => c.name === 'aliases') &&
+      Object.entries(beforeUpgrade).every(([t, n]) => count(t) === n) &&
+      snapshots() === snapshotsBefore + 1 &&
+      db4.prepare("SELECT count(*) AS n FROM characters WHERE aliases != '[]'").get().n === 0
+  )
+
+  // ── ⑪ 抽取失败：只记日志、不崩、进入冷却；已有的档案不动 ──
   const ghost = store.insertChapter({
     lineId: main,
     parentChapterId: store.listChapters(main).at(-1)?.id ?? '',

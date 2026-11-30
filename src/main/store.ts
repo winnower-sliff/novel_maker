@@ -101,6 +101,16 @@ function rowToCard(r: Record<string, unknown>): Card {
   }
 }
 
+/** 人物别称列的容错读取：脏数据（不是 JSON 数组）当作没有别称，别让一个人物读不出来 */
+function parseAliases(raw: unknown): string[] {
+  try {
+    const v = JSON.parse((raw as string) || '[]') as unknown
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && !!x) : []
+  } catch {
+    return []
+  }
+}
+
 function rowToCharacter(r: Record<string, unknown>): Character {
   return {
     id: r.id as string,
@@ -113,6 +123,7 @@ function rowToCharacter(r: Record<string, unknown>): Character {
     relations: JSON.parse((r.relations as string) || '[]') as Character['relations'],
     pinned: Boolean(r.pinned),
     tags: JSON.parse((r.tags as string) || '[]') as string[],
+    aliases: parseAliases(r.aliases),
     createdAt: r.created_at as number,
     updatedAt: r.updated_at as number
   }
@@ -359,7 +370,7 @@ export function forkLine(
   // 深拷贝列白名单（与 db.ts 建表列对齐；列名来自本常量，无注入面）
   const COPY_COLUMNS = {
     cards: ['kind', 'title', 'reader_text', 'author_text', 'reveal_plan', 'data', 'pinned', 'tags'],
-    characters: ['name', 'role', 'data', 'state', 'relations', 'pinned', 'tags'],
+    characters: ['name', 'role', 'data', 'state', 'relations', 'pinned', 'tags', 'aliases'],
     foreshadows: [
       'title',
       'detail',
@@ -398,7 +409,8 @@ export function forkLine(
     }
 
     // 事件时间线挂章节（祖先章的事件各线共享），不拷贝；人物的已知清单跟着人物副本走——
-    // 只带新线有效章里的章带来的所知：父线在分叉点之后才写出的情节，新线的人物不该「未卜先知」
+    // 只带新线有效章里的章带来的所知：父线在分叉点之后才写出的情节，新线的人物不该「未卜先知」。
+    // 别称不是人物的所知、只是「正文怎么叫他」的检索线索，随 COPY_COLUMNS 整份带过去，不按分叉点截断
     const inherited = effectiveChapters(lineId)
     copyKnowledgeForFork(
       db,
@@ -761,9 +773,10 @@ export function listCharacters(lineId: string, opts?: { q?: string }): Character
   let sql = 'SELECT * FROM characters WHERE line_id = ?'
   const vals: SQLInputValue[] = [lineId]
   if (opts?.q) {
-    sql += ' AND (name LIKE ? OR role LIKE ? OR data LIKE ?)'
+    // 别称也能搜到人：正文里叫「船娘」，作者按这个叫法查人物表
+    sql += ' AND (name LIKE ? OR role LIKE ? OR data LIKE ? OR aliases LIKE ?)'
     const like = `%${opts.q}%`
-    vals.push(like, like, like)
+    vals.push(like, like, like, like)
   }
   sql += ' ORDER BY pinned DESC, updated_at DESC'
   return (db.prepare(sql).all(...vals) as Record<string, unknown>[]).map(rowToCharacter)
@@ -772,6 +785,19 @@ export function listCharacters(lineId: string, opts?: { q?: string }): Character
 export function getCharacter(id: string): Character | null {
   const r = getDb().prepare('SELECT * FROM characters WHERE id = ?').get(id)
   return r ? rowToCharacter(r) : null
+}
+
+/**
+ * 一个人物在正文里的全部称呼：本名在前、别称在后。不足 2 字的不算——单字（她 / 老）拿来匹配满篇都是。
+ * 检索、写作简报认人、已知清单补问都按这份名单：正文写「船娘」也算提到了柳三娘。
+ */
+export function callNamesOf(c: Character): string[] {
+  return [c.name, ...c.aliases].filter((n) => n.length >= 2)
+}
+
+/** 文本是否提到这个人物（本名或任一别称逐字出现） */
+export function mentionsCharacter(text: string, c: Character): boolean {
+  return callNamesOf(c).some((n) => text.includes(n))
 }
 
 export interface CharacterInput {
@@ -874,6 +900,39 @@ export function patchCharacterStates(patches: Array<{ id: string; patch: Charact
 export function deleteCharacter(id: string): boolean {
   const r = getDb().prepare('DELETE FROM characters WHERE id = ?').run(id)
   return Number(r.changes) > 0
+}
+
+/**
+ * 给人物追加别称（全书档案抽取时调用）：只增不删、去重保序，同一个别称给了几个人物就各记各的
+ * （不强行判归属——正文里一个称呼可能确实指两个人，匹配时各自都算）。
+ * 不动 updated_at：后台记账不该让人物在列表里「刚被改过」似的往前跳。返回这次真正新加的（给日志用）。
+ */
+export function appendCharacterAliases(
+  items: Array<{ characterId: string; alias: string }>
+): Array<{ characterId: string; alias: string }> {
+  const db = getDb()
+  const byChar = new Map<string, string[]>()
+  for (const { characterId, alias } of items) {
+    const a = alias.trim()
+    if (!a) continue
+    const list = byChar.get(characterId) ?? []
+    if (!list.includes(a)) list.push(a)
+    byChar.set(characterId, list)
+  }
+  const upd = db.prepare('UPDATE characters SET aliases = ? WHERE id = ?')
+  const added: Array<{ characterId: string; alias: string }> = []
+  for (const [characterId, incoming] of byChar) {
+    const old = getCharacter(characterId)
+    if (!old) continue
+    const next = [...old.aliases]
+    for (const a of incoming)
+      if (!next.includes(a)) {
+        next.push(a)
+        added.push({ characterId, alias: a })
+      }
+    if (next.length !== old.aliases.length) upd.run(JSON.stringify(next), characterId)
+  }
+  return added
 }
 
 export function listForeshadows(lineId: string, status?: ForeshadowStatus): Foreshadow[] {

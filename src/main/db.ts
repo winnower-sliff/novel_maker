@@ -18,6 +18,8 @@ import { dataDir } from './paths.js'
  * - character_knowledge: 人物「已知清单」（谁在哪一章得知了什么）。人物挂线（分叉时深拷贝），
  *   所以清单也挂线：分叉时只带走分叉点之前那些章带来的所知
  * - archive_marks: 每章的事件抽取记录（正文哈希）：正文没变就不再重复调模型，变了（改稿）才重抽
+ * - characters.aliases: 人物别称（正文里对这个人的称呼，抽事件时记下、只增不删）——只是检索与简报匹配用的线索，
+ *   不是人物的所知，所以整份跟着人物副本走（分叉时不按分叉点截断）
  */
 
 let db: DatabaseSync | null = null
@@ -25,7 +27,8 @@ let db: DatabaseSync | null = null
 /** 表结构版本（PRAGMA user_version）：改 SCHEMA 或 migrate 时 +1，老库升级前会自动留快照 */
 // 2：memories 加 kind / last_chapter_id（前情梗概改为合并式）
 // 3：events / character_knowledge / archive_marks 三张新表（全书档案：事件时间线与人物已知清单）
-const SCHEMA_VERSION = 3
+// 4：characters 加 aliases（人物别称）
+const SCHEMA_VERSION = 4
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS books (
@@ -109,6 +112,7 @@ CREATE TABLE IF NOT EXISTS characters (
   relations TEXT DEFAULT '[]',
   pinned INTEGER DEFAULT 0,
   tags TEXT DEFAULT '[]',
+  aliases TEXT NOT NULL DEFAULT '[]',
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -300,6 +304,9 @@ function migrate(d: DatabaseSync): void {
   if (charCols.has('card') && !charCols.has('data'))
     d.exec('ALTER TABLE characters RENAME COLUMN card TO data')
   if (!charCols.has('tags')) d.exec("ALTER TABLE characters ADD COLUMN tags TEXT DEFAULT '[]'")
+  // 人物别称（阶段二补强）：存量人物起初没有别称，等那一章改稿重抽或后续章节入书时才积累
+  if (!charCols.has('aliases'))
+    d.exec("ALTER TABLE characters ADD COLUMN aliases TEXT NOT NULL DEFAULT '[]'")
   // 分叉点序号（-1=未记录）：分叉点章日后被删时，子线靠它保住更早的祖先章
   if (!tableCols('lines').has('fork_order'))
     d.exec('ALTER TABLE lines ADD COLUMN fork_order INTEGER NOT NULL DEFAULT -1')

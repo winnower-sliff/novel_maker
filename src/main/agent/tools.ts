@@ -179,11 +179,11 @@ export function toolDefs(): ToolDef[] {
     {
       name: 'list_characters',
       description:
-        '列当前线人物：活状态（位置/身心/目标/所知）+关系+标签。brief=true 只列【定位】名字+id（盘点省字数）。tags 传标签数组只列命中标签的人物（任一命中即中）；不传 tags 时结果尾部附全部标签索引（标签(人数)）——先看索引再按标签查。详情用 get_character。',
+        '列当前线人物：活状态（位置/身心/目标/所知）+关系+标签（有别称的一并标出）。brief=true 只列【定位】名字+id（盘点省字数）。q 可按本名、别称或人设关键词找。tags 传标签数组只列命中标签的人物（任一命中即中）；不传 tags 时结果尾部附全部标签索引（标签(人数)）——先看索引再按标签查。详情用 get_character。',
       input_schema: {
         type: 'object',
         properties: {
-          q: { type: 'string', description: '名字/人设关键词' },
+          q: { type: 'string', description: '本名 / 别称 / 人设关键词' },
           tags: {
             type: 'array',
             items: { type: 'string' },
@@ -196,12 +196,16 @@ export function toolDefs(): ToolDef[] {
     {
       name: 'get_character',
       description:
-        '读单个人物完整详情：〔标签〕+〔人设 data〕全文+活状态+关系网+〔已知清单〕（他到每一章为止确认知道了什么，系统按正文自动整理；不在清单里的事他还不知道）。人设内容多时用它精读（比 list_characters 全量省）。',
+        '读单个人物完整详情：〔标签〕+〔别称〕（正文里对他的其他称呼，如柳三娘被叫作「船娘」）+〔人设 data〕全文+活状态+关系网+〔已知清单〕（他到每一章为止确认知道了什么，系统按正文自动整理；不在清单里的事他还不知道）。人设内容多时用它精读（比 list_characters 全量省）。',
       input_schema: {
         type: 'object',
         properties: {
           characterId: { type: 'string', description: '优先用 list_characters 返回的 id' },
-          name: { type: 'string', description: '人物名兜底（没有 id 时按名匹配当前线）' }
+          name: {
+            type: 'string',
+            description:
+              '人物名兜底（没有 id 时按本名或别称匹配当前线；称呼被多人共用会被要求改用 id 或本名）'
+          }
         }
       }
     },
@@ -249,7 +253,7 @@ export function toolDefs(): ToolDef[] {
     {
       name: 'search_project',
       description:
-        '全书检索（中文分词全文索引）：章节正文 / 章节纪要 / 章节标题 / 设定卡 / 人物 / 伏笔 / 事件时间线一次全查，按相关度排。每条带本线「第 N 章」、出处类型和摘句；正文命中按章序列（答「最早哪章出现」直接看第一条）。人名器物名用原样搜最准；scope 可限定单板块（chapters/cards/characters/foreshadows/events）。只在纪要或标题里命中的会标明「正文里没有，以正文为准」。找前文原句 / 设定出处 / 某人某物在哪几章出现过用。',
+        '全书检索（中文分词全文索引）：章节正文 / 章节纪要 / 章节标题 / 设定卡 / 人物 / 伏笔 / 事件时间线一次全查，按相关度排。每条带本线「第 N 章」、出处类型和摘句；正文命中按章序列（答「最早哪章出现」直接看第一条）。人名器物名用原样搜最准；按人名搜时连同他的别称一起找（正文写「船娘」，搜本名「柳三娘」也查得到），靠别称才命中的行标明「该段以『船娘』称呼」。scope 可限定单板块（chapters/cards/characters/foreshadows/events）。只在纪要或标题里命中的会标明「正文里没有，以正文为准」。找前文原句 / 设定出处 / 某人某物在哪几章出现过用。',
       input_schema: {
         type: 'object',
         properties: {
@@ -377,7 +381,11 @@ export function toolDefs(): ToolDef[] {
         type: 'object',
         properties: {
           characterId: { type: 'string', description: '优先用 list_characters 返回的 id' },
-          name: { type: 'string', description: '人物名兜底（没有 id 时按名匹配当前线）' },
+          name: {
+            type: 'string',
+            description:
+              '人物名兜底（没有 id 时按本名或别称匹配当前线；称呼被多人共用会被要求改用 id 或本名）'
+          },
           patch: {
             type: 'object',
             description:
@@ -505,6 +513,36 @@ export function toolDefs(): ToolDef[] {
 
 function brief(s: string, n = 80): string {
   return s.length > n ? `${s.slice(0, n)}…` : s
+}
+
+/** 人物名后面的别称标注：正文里叫他「船娘」时，模型才知道这里列的柳三娘就是那个人 */
+function aliasTag(c: Character): string {
+  return c.aliases.length ? `（又称：${c.aliases.join('、')}）` : ''
+}
+
+/**
+ * 按称呼定位要读 / 要改的那个人。本名精确命中优先；只靠别称命中时不下结论——
+ * 「艄公」「船娘」这类称呼常被几个人共用，静默取第一个会让状态更新落到别人身上
+ */
+function byCallName(
+  lineId: string,
+  name: string
+): { character: Character } | { shared: Character[] } | null {
+  const all = store.listCharacters(lineId)
+  const exact = all.find((c) => c.name === name)
+  if (exact) return { character: exact }
+  const byAlias = all.filter((c) => store.callNamesOf(c).includes(name))
+  if (byAlias.length > 1) return { shared: byAlias }
+  return byAlias[0] ? { character: byAlias[0] } : null
+}
+
+function sharedCallName(name: string, shared: Character[]): ToolResult {
+  const who = shared.map((c) => `「${c.name}」(id=${c.id})`).join('、')
+  return {
+    ok: false,
+    summary: `「${name}」指代不明`,
+    data: `「${name}」是 ${who} 共用的称呼，不确定指谁。请改用人物 id 或本名`
+  }
 }
 
 function chapterLine(c: Chapter, i: number): string {
@@ -741,7 +779,7 @@ export function execTool(name: string, input: Record<string, unknown>, ctx: Tool
       const rows = input.brief
         ? chars.map(
             (c) =>
-              `【${c.role || '人物'}】${c.name} (id=${c.id})${c.tags.length ? ` #${c.tags.join(' #')}` : ''}`
+              `【${c.role || '人物'}】${c.name}${aliasTag(c)} (id=${c.id})${c.tags.length ? ` #${c.tags.join(' #')}` : ''}`
           )
         : chars.map((c) => {
             const st = Object.entries(c.state)
@@ -749,7 +787,7 @@ export function execTool(name: string, input: Record<string, unknown>, ctx: Tool
               .map(([k, v]) => `${k}=${v}`)
               .join(' ')
             const rel = c.relations.map((r) => `${r.to}(${r.label})`).join(' ')
-            return `【${c.role || '人物'}${c.pinned ? '·钉' : ''}】${c.name} (id=${c.id})${c.tags.length ? ` #${c.tags.join(' #')}` : ''}：${st}${rel ? ` 关系：${rel}` : ''}`
+            return `【${c.role || '人物'}${c.pinned ? '·钉' : ''}】${c.name}${aliasTag(c)} (id=${c.id})${c.tags.length ? ` #${c.tags.join(' #')}` : ''}：${st}${rel ? ` 关系：${rel}` : ''}`
           })
       // 无标签过滤时附全部标签索引（先看索引→再按标签查，两步走）
       let tagIndex = ''
@@ -773,8 +811,12 @@ export function execTool(name: string, input: Record<string, unknown>, ctx: Tool
       const { lineId } = ctxLine(ctx)
       const id = typeof input.characterId === 'string' ? input.characterId : ''
       let target = id ? store.getCharacter(id) : null
-      if (!target && typeof input.name === 'string' && input.name) {
-        target = store.listCharacters(lineId).find((c) => c.name === input.name) ?? null
+      const name = input.name
+      if (!target && typeof name === 'string' && name) {
+        // 本名或别称都认：正文里叫「船娘」，作者和导演也多半这么叫
+        const hit = byCallName(lineId, name)
+        if (hit && 'shared' in hit) return sharedCallName(name, hit.shared)
+        target = hit?.character ?? null
       }
       if (!target || target.lineId !== lineId) {
         return {
@@ -792,7 +834,7 @@ export function execTool(name: string, input: Record<string, unknown>, ctx: Tool
       return {
         ok: true,
         summary: `读人物「${target.name}」详情`,
-        data: `【${target.role || '人物'}${target.pinned ? '·钉选' : ''}】${target.name} (id=${target.id})${N}〔标签〕${target.tags.join('、') || '（无）'}${N}〔人设〕${N}${card}${N}〔当前状态〕${N}${JSON.stringify(target.state, null, 1)}${N}〔关系〕${rel || '（无）'}${N}〔已知清单〕（系统按正文自动整理，以正文为准；不在这里的事他此刻还不知道，言行不能未卜先知）${N}${known || '（暂无记录）'}`
+        data: `【${target.role || '人物'}${target.pinned ? '·钉选' : ''}】${target.name} (id=${target.id})${N}〔标签〕${target.tags.join('、') || '（无）'}${N}〔别称〕${target.aliases.join('、') || '（无）'}（正文里对他的其他称呼，系统按正文自动整理，以正文为准）${N}〔人设〕${N}${card}${N}〔当前状态〕${N}${JSON.stringify(target.state, null, 1)}${N}〔关系〕${rel || '（无）'}${N}〔已知清单〕（系统按正文自动整理，以正文为准；不在这里的事他此刻还不知道，言行不能未卜先知）${N}${known || '（暂无记录）'}`
       }
     }
     case 'list_foreshadows': {
@@ -1020,8 +1062,11 @@ export function execTool(name: string, input: Record<string, unknown>, ctx: Tool
       let target = null
       const id = typeof input.characterId === 'string' ? input.characterId : ''
       if (id) target = store.getCharacter(id)
-      if (!target && typeof input.name === 'string' && input.name) {
-        target = store.listCharacters(lineId).find((c) => c.name === input.name) ?? null
+      const patchName = input.name
+      if (!target && typeof patchName === 'string' && patchName) {
+        const hit = byCallName(lineId, patchName)
+        if (hit && 'shared' in hit) return sharedCallName(patchName, hit.shared)
+        target = hit?.character ?? null
       }
       if (!target || target.lineId !== lineId) {
         return {
