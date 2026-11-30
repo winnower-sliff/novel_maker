@@ -14,8 +14,10 @@ import { callJson } from './callJson.js'
  *   不许混进正文没写的事；它不自动改设定卡、人物状态或正文，作者保留最终决定权。
  *   被丢弃的留痕进日志（描述 + 所引原句 + 原因），否则排障时只知道「丢了几条」。
  * - 已知清单是必答项：真实模型抽查里同一章重放有两次为空、漏掉「得知对方姓名」这类关键信息——
- *   整章一条都没抽到而本章出场的人物不少于两人时，再补问一次只问「谁得知了什么」（最多一次，仍为空只记日志）。
- * - 别称必须是本章正文里逐字出现的字样（服务端核对），只增不删。
+ *   整章一条都没抽到而本章出场的人物不少于两人，或有「得知」随被丢弃的事件一起丢了时，再补问一次只问「谁得知了什么」
+ *   （最多一次，仍为空只记日志）；有出场的人物一个称呼都没报上时，同一次补问顺带问称呼，不为称呼单独多调一次。
+ * - 称呼也是必答项：提示词列出本章出场的人、要求逐个报（只叫本名的写「无」）——抽查里模型只报了头一个人的称呼，
+ *   同章另外两人的「老艄公」「后生」全漏。别称得是至少两个汉字，不带省略号 / 破折号（截下来的残词）；只增不删。
  * - 没抽过、或正文改过（指纹对不上）的章才抽；抽过且正文没变不重复调模型。
  */
 
@@ -35,6 +37,10 @@ const MAX_EVENT_CHARACTERS = 8
 /** 别称的长度范围：单字（她 / 老）拿去匹配满篇都是，过长的多半是把半句话当成了称呼 */
 const ALIAS_MIN = 2
 const ALIAS_MAX = 12
+/** 称呼里出现汉字以外的字符（省略号、破折号、空白），多半是把半句话截下来当成了称呼（「师——」） */
+const NON_HAN = /[^\p{Script=Han}]/u
+/** 模型按提示答「无」＝这个人本章只叫本名：不是称呼，也不必留痕 */
+const NO_ALIAS = new Set(['无', '没有', '无别称', '本名'])
 /** 日志留痕时引用原句的上限 */
 const LOG_QUOTE_MAX = 120
 
@@ -48,9 +54,14 @@ const ARCHIVE_JSON_HINT =
 
 /** 人物表与已知清单的共通纪律（两次调用的提示词共用，免得两处写着写着不一样） */
 const LEARNED_RULES = `- 必须记下来的：得知对方的姓名、身份或来历（如「沈青梧得知对方叫裴渡」）；得知秘密、真相、计划、交易；发现线索或物件的异样；看清某人的真面目；收到消息、命令或承诺。
+- 得知的人是接收信息的一方，方向别记反：甲把自己的名字告诉乙，记「乙得知甲的名字」（{"character":"乙","fact":"对方名叫甲"}），不是「甲得知」；「告知」「嘱咐」「问」都是说话的人给出信息，不能记成说话的人「得知」。
 - 不记的：人物早在前文就知道的事；只是「看见某人在场」「听到某人说了一句」却没有任何新信息的；读者知道但人物并不知道的事。
 - character 必须是人物表里的名字（原样）；人物表里没有的人不写进 learned，但可以作为事件的涉及人物。
 - fact 一句话写「得知了什么」，站在这个人物的视角（写「对方名叫裴渡」，不写「沈青梧得知对方名叫裴渡」）。`
+
+/** 称呼的类型示例（抽取与补问两处提示共用） */
+const ALIAS_KINDS =
+  '职业称谓（老艄公 / 艄公 / 船娘）、亲属称谓（舅舅 / 师妹）、泛称（老头子 / 后生 / 老板娘 / 茶娘）、「姓 + 称谓」（顾先生 / 沈师傅）、诨名'
 
 const ARCHIVE_SYSTEM = `${ARCHIVE_ROLE}
 你维护一部小说的「事件时间线」：每写完一章，从中抽出本章发生的要紧事件，供主智能体和写作子智能体随时查阅，避免遗忘与前后矛盾。这是长期记忆，准确性第一。
@@ -76,23 +87,36 @@ const ARCHIVE_SYSTEM = `${ARCHIVE_ROLE}
 - 每一条事件都要问一遍：这件事让人物表里的谁「得知 / 发现 / 意识到 / 被告知 / 认出」了什么他此前不知道的信息？有就写进这条事件的 learned；确实没有才留空。
 ${LEARNED_RULES}
 
-## aliases（本章正文里对人物表里的人用了什么称呼）
-- 人物表里的名字在本章正文里被叫作别的——绰号、职业称呼、尊称、「姓氏 + 身份」（柳三娘被叫作「船娘」）——就记一条 {"character":"柳三娘","alias":"船娘"}。
-- alias 必须是本章正文里逐字出现的字样，系统会核对，对不上的丢弃；本章正文里一直用本名的、或本章没出场的人，不记。
+## aliases（本章正文里对人物表里的人用了什么称呼）—— 必答项
+- 任务里列了「本章出场」的人物（正文里出现了本名或已有又称），逐个报出本章正文里对他们的称呼：${ALIAS_KINDS}。同一个人可能有几个称呼，都要报，不要只报第一个。
+- 每条 {"character":"人物表里的名字","alias":"正文里的称呼"}；这个人本章只叫本名的，写一条 {"character":"柳三娘","alias":"无"}。出场名单漏掉的、正文里确实出场的人物也一样要报。
+- alias 必须是本章正文里逐字出现的字样、至少两个汉字，不带省略号或破折号，系统会核对，对不上的丢弃。
 - 一个称呼对应人物表里几个人时各记各的，不必判断归属。`
 
 const KNOWLEDGE_JSON_HINT =
   '{"learned":[{"character":"人物表里的名字","fact":"得知了什么","evidence":"本章原句"}]}'
+/** 顺带问称呼时的应答形状 */
+const KNOWLEDGE_ALIAS_JSON_HINT =
+  '{"learned":[{"character":"人物表里的名字","fact":"得知了什么","evidence":"本章原句"}],"aliases":[{"character":"人物表里的名字","alias":"本章正文里对他的称呼"}]}'
 
 const KNOWLEDGE_SYSTEM = `${KNOWLEDGE_ROLE}
 你补记一部小说里「人物得知了什么」的清单：写作时靠它核对「他此刻知道什么」，免得人物忘记或未卜先知。只依据正文，准确性第一。
 
 ## 规则
 - 只列本章出场的人物表里的人，每人得知几件事就写几条。
+- 最容易漏的是「得知对方的姓名、身份或来历」：逐个人物过一遍，本章谁报了名字、身份，被谁听去了、认下了，都要记。
 - 只记正文明确写了某人「得知 / 发现 / 意识到 / 被告知 / 认出 / 看清」的、他此前不知道的信息。
 ${LEARNED_RULES}
 - evidence 必须是正文里体现「他得知了这件事」的连续一句原话，逐字照抄；系统会逐字核对，对不上的丢弃。
-- 本章确实没有人得知新信息时输出 {"learned":[]}。`
+- 本章确实没有人得知新信息时 learned 写 []。`
+
+/** 顺带问称呼时接在补问提示后面：主抽取有出场的人一个称呼都没报上才加，平时不多问 */
+const KNOWLEDGE_ALIAS_SECTION = `
+
+## aliases（顺带补记称呼）—— 任务里点名了才答
+- 任务会列出「本章出过场、却还没报上任何称呼」的人物，逐个报出本章正文里对他们的称呼：${ALIAS_KINDS}。同一个人可能有几个称呼，都要报。
+- 每条 {"character":"人物表里的名字","alias":"正文里的称呼"}；本章只叫本名的写 {"character":"柳三娘","alias":"无"}。拿不准的写「无」，不要猜。
+- alias 必须是正文里逐字出现的字样、至少两个汉字，不带省略号或破折号，系统会核对，对不上的丢弃。`
 
 // ── 进程内调度（同线串行） ────────────────────────────────────────────────────
 
@@ -256,64 +280,108 @@ interface Extracted {
   aliases: Array<{ characterId: string; alias: string }>
 }
 
+/** 给模型看的材料：人物表、本章出场的人、整章正文（抽取与补问共用；出场名单按本名与别称现算） */
+function materialOf(
+  sharing: Character[],
+  present: string[],
+  chapter: Chapter,
+  pos: number
+): string {
+  return `〔人物表〕${rosterText(sharing)}\n〔本章出场〕${
+    present.length ? present.join('、') : '（人物表里的人都没出场）'
+  }\n\n第${pos}章《${chapter.title}》正文：\n${chapterText(chapter)}`
+}
+
+/** 校验通过的称呼 → 各线的人物副本（同名人物在几条线里就有几个副本，各记各的） */
+function toAliases(
+  reported: Array<{ name: string; alias: string }>,
+  sharing: Character[]
+): Array<{ characterId: string; alias: string }> {
+  return reported.flatMap((a) =>
+    sharing.filter((c) => c.name === a.name).map((c) => ({ characterId: c.id, alias: a.alias }))
+  )
+}
+
 async function extract(chapter: Chapter, pos: number): Promise<Extracted> {
   const sharing = charactersSharing(chapter)
   const roster = [...new Set(sharing.map((c) => c.name))]
   const resolveName = nameResolver(sharing)
-  const material = `〔人物表〕${rosterText(sharing)}\n\n第${pos}章《${chapter.title}》正文：\n${chapterText(chapter)}`
   const res = await callJson<ArchiveJson>({
     slot: 'utility',
     system: ARCHIVE_SYSTEM,
-    user: `${material}\n\n抽出本章的事件。`,
+    user: `${materialOf(sharing, presentRoster(sharing, chapter.content), chapter, pos)}\n\n抽出本章的事件，并逐个报出本章出场人物的称呼。`,
     jsonHint: ARCHIVE_JSON_HINT,
     maxTokens: 3500
   })
-  const events = parseEvents(res, chapter.content, roster, pos, resolveName).map((e) =>
-    toEventInput(e, sharing)
+  const { events: parsed, lostLearned } = parseEvents(
+    res,
+    chapter.content,
+    roster,
+    pos,
+    resolveName
   )
+  const events = parsed.map((e) => toEventInput(e, sharing))
   const reported = parseAliases(res, chapter.content, roster, pos, resolveName)
-  const aliases = reported.flatMap((a) =>
-    sharing.filter((c) => c.name === a.name).map((c) => ({ characterId: c.id, alias: a.alias }))
-  )
+  const aliases = toAliases(reported, sharing)
 
-  // 已知清单必答：整章一条都没有、而本章出场的人物不少于两人，多半是漏了——补问一次，只问「谁得知了什么」。
-  // 这一章才报上来的别称也算已知：头一回用别称呼人物的章，否则出场人数会数不够
-  if (!events.some((e) => e.learned?.length)) {
-    const known = sharing.map((c) => ({
+  // 已知清单必答：整章一条都没有、而本章出场的人物不少于两人，多半是漏了；有「得知」随被丢弃的事件一起丢了也一样——
+  // 都补问一次，只问「谁得知了什么」。这一章才报上来的别称也算已知：头一回用别称呼人物的章，否则出场人数会数不够
+  const present = presentRoster(
+    sharing.map((c) => ({
       ...c,
       aliases: [...c.aliases, ...reported.filter((a) => a.name === c.name).map((a) => a.alias)]
-    }))
-    const present = presentRoster(known, chapter.content)
-    if (present.length >= 2) {
-      const extra = await callJson<ArchiveJson>({
-        slot: 'utility',
-        system: KNOWLEDGE_SYSTEM,
-        user: `${material}\n\n列出本章人物表里的人各自得知了什么。`,
-        jsonHint: KNOWLEDGE_JSON_HINT,
-        maxTokens: 1500
-      })
-      const learned = parseLearned(extra, chapter.content, roster, pos, resolveName)
-      if (learned.length)
-        for (const l of learned)
-          events.push(
-            toEventInput(
-              {
-                kind: 'event',
-                characters: [l.name],
-                place: '',
-                description: l.fact.includes(l.name) ? l.fact : `${l.name}得知：${l.fact}`,
-                evidence: l.evidence,
-                learnedNames: [{ name: l.name, fact: l.fact }]
-              },
-              sharing
-            )
-          )
-      else
-        console.log(
-          `[archive] 第 ${pos} 章补问后已知清单仍为 0 条（出场人物：${present.join('、')}）`
-        )
-    }
-  }
+    })),
+    chapter.content
+  )
+  const noLearned = events.every((e) => !e.learned?.length)
+  if (!lostLearned.length && !(noLearned && present.length >= 2)) return { events, aliases }
+
+  // 出场的人里有谁一个称呼都没报上：同一次补问顺带问，不为称呼单独多调一次
+  const unreported = present.filter((name) => !reported.some((a) => a.name === name))
+  const askAliases = unreported.length > 0
+  const extra = await callJson<ArchiveJson>({
+    slot: 'utility',
+    system: askAliases ? `${KNOWLEDGE_SYSTEM}${KNOWLEDGE_ALIAS_SECTION}` : KNOWLEDGE_SYSTEM,
+    user: `${materialOf(sharing, present, chapter, pos)}\n\n列出本章人物表里的人各自得知了什么。${
+      askAliases
+        ? `这些人物本章出过场、却还没报上任何称呼：${unreported.join('、')}——逐个报出本章正文里对他们的称呼，只叫本名的写「无」。`
+        : ''
+    }`,
+    jsonHint: askAliases ? KNOWLEDGE_ALIAS_JSON_HINT : KNOWLEDGE_JSON_HINT,
+    maxTokens: askAliases ? 2000 : 1500
+  })
+  // 补回的「得知」与主抽取已记下的同一件事不重复落事件（已知清单本身按「人 + 事」去重，事件不去）
+  const learned = parseLearned(extra, chapter.content, roster, pos, resolveName).filter(
+    (l) => !parsed.some((e) => e.learnedNames.some((n) => n.name === l.name && n.fact === l.fact))
+  )
+  for (const l of learned)
+    events.push(
+      toEventInput(
+        {
+          kind: 'event',
+          characters: [l.name],
+          place: '',
+          description: l.fact.includes(l.name) ? l.fact : `${l.name}得知：${l.fact}`,
+          evidence: l.evidence,
+          learnedNames: [{ name: l.name, fact: l.fact }]
+        },
+        sharing
+      )
+    )
+  const extraAliases = askAliases
+    ? parseAliases(extra, chapter.content, roster, pos, resolveName, '补问')
+    : []
+  aliases.push(...toAliases(extraAliases, sharing))
+  if (learned.length || extraAliases.length)
+    console.log(
+      `[archive] 第 ${pos} 章补问补到 ${learned.length} 条「得知」${extraAliases.length ? `、${extraAliases.length} 个称呼` : ''}`
+    )
+  else if (noLearned)
+    console.log(`[archive] 第 ${pos} 章补问后已知清单仍为 0 条（出场人物：${present.join('、')}）`)
+  else
+    console.log(
+      `[archive] 第 ${pos} 章补问后没补回随事件丢失的「得知」（出场人物：${present.join('、')}）`
+    )
   return { events, aliases }
 }
 
@@ -364,6 +432,32 @@ function toEventInput(e: ParsedEvent, sharing: Character[]): store.EventInput {
   }
 }
 
+/** parseEvents 的产出：过了核对的事件，以及随被丢弃的事件一起没能记下的「得知」（触发补问的条件之一） */
+interface ParsedEvents {
+  events: ParsedEvent[]
+  lostLearned: Array<{ name: string; fact: string; evidence: string }>
+}
+
+/** 一条事件上的 learned → 人物表里的名字；人物表里查无此人的归到 unknown 留痕、不记 */
+function learnedOf(
+  raw: unknown,
+  rosterSet: Set<string>,
+  resolveName: (name: string) => string,
+  unknown: string[]
+): ParsedEvent['learnedNames'] {
+  const out: ParsedEvent['learnedNames'] = []
+  if (!Array.isArray(raw)) return out
+  for (const l of raw) {
+    if (typeof l !== 'object' || l === null) continue
+    const name = resolveName(str((l as { character?: unknown }).character, NAME_MAX))
+    const fact = str((l as { fact?: unknown }).fact, FACT_MAX)
+    if (!name || !fact) continue
+    if (rosterSet.has(name)) out.push({ name, fact })
+    else unknown.push(`${name}｜${fact}`)
+  }
+  return out
+}
+
 /**
  * 模型产出 → 可落库的事件：原句对不上正文的整条丢弃并留痕；人物表里查无此人的「得知」不记。
  * 只做字符串核对，不读设定含义——目的是挡住「正文里没写的事」混进长期记忆。
@@ -374,15 +468,16 @@ function parseEvents(
   roster: string[],
   pos: number,
   resolveName: (name: string) => string
-): ParsedEvent[] {
+): ParsedEvents {
   const list = (raw as ArchiveJson | null)?.events
   const rosterSet = new Set(roster)
-  const out: ParsedEvent[] = []
+  const events: ParsedEvent[] = []
+  const lostLearned: ParsedEvents['lostLearned'] = []
   const dropped: string[] = []
   const unknown: string[] = []
   if (Array.isArray(list))
     for (const item of list) {
-      if (out.length >= MAX_EVENTS) {
+      if (events.length >= MAX_EVENTS) {
         console.warn(`[archive] 第 ${pos} 章模型给了 ${list.length} 条，只留前 ${MAX_EVENTS} 条`)
         break
       }
@@ -395,19 +490,12 @@ function parseEvents(
         dropped.push(
           `（${reasonOf(verdict)}）${description ? `「${description}」` : '（没有描述）'}｜所引原句「${quote(evidence)}」`
         )
+        // 事件整条丢了，挂在它上面的「得知」也一并丢：逐条留痕（否则只知道丢了几条事件，不知道漏了谁知道什么）
+        for (const l of learnedOf(e.learned, rosterSet, resolveName, unknown))
+          lostLearned.push({ ...l, evidence })
         continue
       }
-      const learnedNames: ParsedEvent['learnedNames'] = []
-      if (Array.isArray(e.learned))
-        for (const l of e.learned) {
-          if (typeof l !== 'object' || l === null) continue
-          const name = resolveName(str((l as { character?: unknown }).character, NAME_MAX))
-          const fact = str((l as { fact?: unknown }).fact, FACT_MAX)
-          if (!name || !fact) continue
-          if (rosterSet.has(name)) learnedNames.push({ name, fact })
-          else unknown.push(`${name}｜${fact}`)
-        }
-      out.push({
+      events.push({
         kind: kindOf(e.type ?? e.kind),
         characters: [
           ...new Set(
@@ -419,29 +507,42 @@ function parseEvents(
         place: str(e.place, PLACE_MAX),
         description,
         evidence,
-        learnedNames
+        learnedNames: learnedOf(e.learned, rosterSet, resolveName, unknown)
       })
     }
   for (const d of dropped) console.warn(`[archive] 第 ${pos} 章丢弃一条事件：${d}`)
   if (dropped.length)
     console.warn(`[archive] 第 ${pos} 章有 ${dropped.length} 条事件没过核对，已丢弃`)
+  if (lostLearned.length)
+    console.warn(
+      `[archive] 第 ${pos} 章有 ${lostLearned.length} 条「得知」随所属事件被丢弃，不记：${lostLearned
+        .map((l) => `${l.name}｜${l.fact}｜所引原句「${quote(l.evidence)}」`)
+        .join('；')}`
+    )
   if (unknown.length)
     console.warn(
       `[archive] 第 ${pos} 章 ${unknown.length} 条「得知」的人物不在人物表里，不记：${unknown.join('；')}`
     )
-  return out
+  return { events, lostLearned }
+}
+
+/** 去掉首尾的标点与空白（「（无）」「无。」都算「无」） */
+function bare(text: string): string {
+  return text.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')
 }
 
 /**
  * 模型产出 → 可落库的别称：人物得在人物表里、字样得在本章正文里逐字出现、不能是本名或别人的本名。
  * 同一个别称给了几个人物时各记各的（正文里一个称呼可能确实指两个人，归属留给读的人判断）。
+ * from：留痕时标明是哪一步的产出（补问顺带问来的写「补问」），排障时才分得清。
  */
 function parseAliases(
   raw: unknown,
   content: string,
   roster: string[],
   pos: number,
-  resolveName: (name: string) => string
+  resolveName: (name: string) => string,
+  from = ''
 ): Array<{ name: string; alias: string }> {
   const list = (raw as ArchiveJson | null)?.aliases
   if (!Array.isArray(list)) return []
@@ -454,9 +555,11 @@ function parseAliases(
     const a = item as Record<string, unknown>
     const name = resolveName(str(a.character, NAME_MAX))
     const alias = str(a.alias, ALIAS_MAX)
-    if (!name || !alias || alias === name) continue
+    if (!name || !alias || alias === name || NO_ALIAS.has(bare(alias))) continue
     if (!rosterSet.has(name)) dropped.push(`${name}→${alias}（不在人物表里）`)
     else if (alias.length < ALIAS_MIN) dropped.push(`${name}→${alias}（不足 ${ALIAS_MIN} 字）`)
+    else if (NON_HAN.test(alias))
+      dropped.push(`${name}→${alias}（不是纯汉字，像是带省略号 / 破折号的残词）`)
     else if (rosterSet.has(alias)) dropped.push(`${name}→${alias}（是人物表里的本名）`)
     else if (!content.includes(alias)) dropped.push(`${name}→${alias}（本章正文里没有这个字样）`)
     else if (!seen.has(`${name}\u0000${alias}`)) {
@@ -466,7 +569,7 @@ function parseAliases(
   }
   if (dropped.length)
     console.warn(
-      `[archive] 第 ${pos} 章有 ${dropped.length} 个称呼没过核对，不记：${dropped.join('；')}`
+      `[archive] 第 ${pos} 章${from}有 ${dropped.length} 个称呼没过核对，不记：${dropped.join('；')}`
     )
   return out
 }
