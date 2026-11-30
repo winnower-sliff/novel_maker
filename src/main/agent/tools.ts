@@ -201,7 +201,11 @@ export function toolDefs(): ToolDef[] {
         type: 'object',
         properties: {
           characterId: { type: 'string', description: '优先用 list_characters 返回的 id' },
-          name: { type: 'string', description: '人物名兜底（没有 id 时按本名或别称匹配当前线）' }
+          name: {
+            type: 'string',
+            description:
+              '人物名兜底（没有 id 时按本名或别称匹配当前线；称呼被多人共用会被要求改用 id 或本名）'
+          }
         }
       }
     },
@@ -377,7 +381,11 @@ export function toolDefs(): ToolDef[] {
         type: 'object',
         properties: {
           characterId: { type: 'string', description: '优先用 list_characters 返回的 id' },
-          name: { type: 'string', description: '人物名兜底（没有 id 时按名匹配当前线）' },
+          name: {
+            type: 'string',
+            description:
+              '人物名兜底（没有 id 时按本名或别称匹配当前线；称呼被多人共用会被要求改用 id 或本名）'
+          },
           patch: {
             type: 'object',
             description:
@@ -510,6 +518,31 @@ function brief(s: string, n = 80): string {
 /** 人物名后面的别称标注：正文里叫他「船娘」时，模型才知道这里列的柳三娘就是那个人 */
 function aliasTag(c: Character): string {
   return c.aliases.length ? `（又称：${c.aliases.join('、')}）` : ''
+}
+
+/**
+ * 按称呼定位要读 / 要改的那个人。本名精确命中优先；只靠别称命中时不下结论——
+ * 「艄公」「船娘」这类称呼常被几个人共用，静默取第一个会让状态更新落到别人身上
+ */
+function byCallName(
+  lineId: string,
+  name: string
+): { character: Character } | { shared: Character[] } | null {
+  const all = store.listCharacters(lineId)
+  const exact = all.find((c) => c.name === name)
+  if (exact) return { character: exact }
+  const byAlias = all.filter((c) => store.callNamesOf(c).includes(name))
+  if (byAlias.length > 1) return { shared: byAlias }
+  return byAlias[0] ? { character: byAlias[0] } : null
+}
+
+function sharedCallName(name: string, shared: Character[]): ToolResult {
+  const who = shared.map((c) => `「${c.name}」(id=${c.id})`).join('、')
+  return {
+    ok: false,
+    summary: `「${name}」指代不明`,
+    data: `「${name}」是 ${who} 共用的称呼，不确定指谁。请改用人物 id 或本名`
+  }
 }
 
 function chapterLine(c: Chapter, i: number): string {
@@ -781,8 +814,9 @@ export function execTool(name: string, input: Record<string, unknown>, ctx: Tool
       const name = input.name
       if (!target && typeof name === 'string' && name) {
         // 本名或别称都认：正文里叫「船娘」，作者和导演也多半这么叫
-        target =
-          store.listCharacters(lineId).find((c) => store.callNamesOf(c).includes(name)) ?? null
+        const hit = byCallName(lineId, name)
+        if (hit && 'shared' in hit) return sharedCallName(name, hit.shared)
+        target = hit?.character ?? null
       }
       if (!target || target.lineId !== lineId) {
         return {
@@ -1030,8 +1064,9 @@ export function execTool(name: string, input: Record<string, unknown>, ctx: Tool
       if (id) target = store.getCharacter(id)
       const patchName = input.name
       if (!target && typeof patchName === 'string' && patchName) {
-        target =
-          store.listCharacters(lineId).find((c) => store.callNamesOf(c).includes(patchName)) ?? null
+        const hit = byCallName(lineId, patchName)
+        if (hit && 'shared' in hit) return sharedCallName(patchName, hit.shared)
+        target = hit?.character ?? null
       }
       if (!target || target.lineId !== lineId) {
         return {

@@ -864,6 +864,26 @@ try {
       ) &&
       !execTool('get_character', { name: '查无此人' }, { bookId: book.id }).ok
   )
+  // 「艄公」是阿大、阿二共用的别称：读人设、改状态都不能替作者猜是哪一个
+  const stateBefore = JSON.stringify([
+    store.getCharacter(aDa.id)?.state,
+    store.getCharacter(aEr.id)?.state
+  ])
+  const sharedRead = execTool('get_character', { name: '艄公' }, { bookId: book.id })
+  const sharedPatch = execTool(
+    'patch_character_state',
+    { name: '艄公', patch: { note: '不该落库' } },
+    { bookId: book.id }
+  )
+  const sharedRefusal = (r) =>
+    !r.ok && ['阿大', '阿二', aDa.id, aEr.id, '共用的称呼'].every((s) => r.data.includes(s))
+  ok(
+    '别称撞名不下结论：get_character 与 patch_character_state 遇到多人共用的「艄公」都拒绝并列出人选，状态不动',
+    sharedRefusal(sharedRead) &&
+      sharedRefusal(sharedPatch) &&
+      JSON.stringify([store.getCharacter(aDa.id)?.state, store.getCharacter(aEr.id)?.state]) ===
+        stateBefore
+  )
 
   // 相关前情：认得出简报里的别称；摘句必须人物 × 关键词同段共现
   const mainChapters = store.effectiveChapters(main)
