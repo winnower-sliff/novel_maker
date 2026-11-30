@@ -271,13 +271,19 @@ async function extract(chapter: Chapter, pos: number): Promise<Extracted> {
   const events = parseEvents(res, chapter.content, roster, pos, resolveName).map((e) =>
     toEventInput(e, sharing)
   )
-  const aliases = parseAliases(res, chapter.content, roster, pos, resolveName).flatMap((a) =>
+  const reported = parseAliases(res, chapter.content, roster, pos, resolveName)
+  const aliases = reported.flatMap((a) =>
     sharing.filter((c) => c.name === a.name).map((c) => ({ characterId: c.id, alias: a.alias }))
   )
 
-  // 已知清单必答：整章一条都没有、而本章出场的人物不少于两人，多半是漏了——补问一次，只问「谁得知了什么」
+  // 已知清单必答：整章一条都没有、而本章出场的人物不少于两人，多半是漏了——补问一次，只问「谁得知了什么」。
+  // 这一章才报上来的别称也算已知：头一回用别称呼人物的章，否则出场人数会数不够
   if (!events.some((e) => e.learned?.length)) {
-    const present = presentRoster(sharing, chapter.content)
+    const known = sharing.map((c) => ({
+      ...c,
+      aliases: [...c.aliases, ...reported.filter((a) => a.name === c.name).map((a) => a.alias)]
+    }))
+    const present = presentRoster(known, chapter.content)
     if (present.length >= 2) {
       const extra = await callJson<ArchiveJson>({
         slot: 'utility',
