@@ -129,6 +129,9 @@ const llm = createServer((req, res) => {
     } else if (system.includes('你是章纪要校对员')) {
       // 纪要对照原文校对（阶段三）：取写作上下文后会在后台补校，回空指认、别吃队列
       text = JSON.stringify({ fixes: [] })
+    } else if (system.includes('你是设定巩固员')) {
+      // 巩固任务（阶段三，审计后）：这套不跑审计，回空、别吃队列
+      text = JSON.stringify({ inconsistencies: [], newCards: [] })
     } else if (user.includes('BADJSON-PROBE')) {
       // 第一次回一段不是 JSON 的话，第二次才给合法 JSON
       if (badJsonPending) text = '{"ok":true}'

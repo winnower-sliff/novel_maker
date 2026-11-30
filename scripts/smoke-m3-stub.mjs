@@ -571,6 +571,11 @@ const SIDE_ROUTES = [
     // 纪要对照原文校对（阶段三，入书后与取写作上下文后的后台调用）：这套只验主链路，纪要不动
     mark: '你是章纪要校对员',
     text: JSON.stringify({ fixes: [] })
+  },
+  {
+    // 巩固任务（阶段三，审计出完报告后）：这套不走审计的巩固，回空即可
+    mark: '你是设定巩固员',
+    text: JSON.stringify({ inconsistencies: [], newCards: [] })
   }
 ]
 /** 请求的 system 提示（没有或解析失败回空串） */
