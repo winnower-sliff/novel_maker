@@ -4,6 +4,8 @@
 // 阶段二补强：人物别称（抽取记下并逐字核对、按本名查到用别称写的段落并带标注、相关前情认得出别称、分叉带走、只增不删）、
 // 已知清单必答与补问（最多一次、仍为空只记日志、原句照旧核对）、丢弃原句进日志、摘句必须人物 × 关键词同段共现、
 // v3 库带着档案数据升到 v4 一行不少。
+// 三轮修正：正文有报名字 / 亮身份的字面迹象而已知的「得知」里没有姓名 / 身份类事实时补问一次并救回「X得知Y名叫Z」；
+// 没有迹象、已有姓名类所知、人物表里没人出场时不补问；补问没补回只记日志。
 // 不起 dist 服务——直接调 dist 里的模块，模型请求打到本进程内的桩（端口 3978）。
 // 须先 npm run build（冒烟打的是 dist）。
 
@@ -79,6 +81,13 @@ const CONTENT_C =
 const CONTENT_D =
   '沈青梧在船头报了名号：「在下沈青梧，渡口账房的先生。」\n\n顾长风接过名帖，唤他沈师傅，又说：「顾某字号长风。」\n\n「师父——」后生裴小川喊了一声，被浪声打断。\n\n船娘在船尾听见，知道账房姓沈。'
 const CONTENT_E = '三娘问艄公：「阿大，几点了？」阿二在旁笑。'
+// 三轮修正的样本：F 有人报名字（主抽取却只记下一条低价值所知——按「全空」规则不会补问），G 没有报名字的迹象，
+// H 有迹象但主抽取已记下姓名类所知，I 有迹象但人物表里没有人出场
+const CONTENT_F =
+  '船娘在船尾问那人的名字。\n\n「在下顾某，字号长风。」顾长风把名帖递过来。\n\n船娘点点头，又低头去解缆绳。'
+const CONTENT_G = '顾长风把名帖收进袖里，柳三娘撑船离了岸。'
+const CONTENT_H = '「在下裴小川，是账房先生沈青梧的学徒。」后生报了名号，顾长风记下了。'
+const CONTENT_I = '那人对着江水报了名字，声音被风吹散了。'
 
 // ── ① 旧结构造库：先用现行代码建一个全新库，再把阶段二加的表全删掉、人物别称列删掉、版本号退回 2，灌入旧数据 ──
 dbMod.getDb()
@@ -335,6 +344,15 @@ try {
     archiveSeen().some(
       (s) => s.user.includes('〔本章出场〕林晚') && s.user.includes('逐个报出本章出场人物的称呼')
     ) && archiveSeen().some((s) => s.user.includes('〔本章出场〕（人物表里的人都没出场）'))
+  )
+  ok(
+    '抽取提示词（三轮修正）：「谁得知了谁的名字 / 身份」单列为必答小项，给了 fact 写法示例，没有就不记',
+    archiveSeen().every(
+      (s) =>
+        s.system.includes('姓名与身份单独过一遍（必答小项）') &&
+        s.system.includes('「对方名叫裴渡」「账房姓沈」「对方是渡口账房的先生」') &&
+        s.system.includes('没有就不记，不要硬凑')
+    )
   )
   ok('第 1 章落库 2 条事件（原句对不上正文的那条被丢弃）', ch1Events.length === 2)
   ok(
@@ -1185,6 +1203,213 @@ try {
       !askE?.system.includes('## aliases（顺带补记称呼）') &&
       !askE?.user.includes('还没报上任何称呼') &&
       !askE.user.includes('"aliases"')
+  )
+
+  // ── ⑩-3 三轮修正：正文有报名字 / 亮身份的字面迹象、而已记下的「得知」里没有一条像姓名 / 身份类事实 → 补问一次 ──
+  // 主抽取只记下一条低价值所知：「全空」条件不成立，按二轮规则不会补问——真实模型重放时「柳三娘得知顾长风姓名」就是这么漏的。
+  // 出场的人都报了称呼：这次补问只问「得知」，不带称呼段
+  const chF = store.insertChapter({
+    lineId: main,
+    parentChapterId: chE.id,
+    title: '通名二',
+    content: CONTENT_F,
+    summary: '',
+    meta: {}
+  })
+  const posF = posOf(chF.id)
+  const answerF = {
+    events: [
+      {
+        type: 'event',
+        characters: ['柳三娘', '顾长风'],
+        place: '船尾',
+        desc: '船娘低头去解缆绳',
+        evidence: '船娘点点头，又低头去解缆绳',
+        learned: [{ character: '柳三娘', fact: '缆绳又松了，得重新系过' }]
+      }
+    ],
+    aliases: [
+      { character: '柳三娘', alias: '船娘' },
+      { character: '顾长风', alias: '顾某' }
+    ]
+  }
+  archiveQueue.push(answerF)
+  // 补问：救回「X得知Y名叫Z」，再重复一遍那条低价值所知（不重复落事件）
+  knowledgeQueue.push({
+    learned: [
+      {
+        character: '柳三娘',
+        fact: '对方名叫顾长风，字号长风',
+        evidence: '「在下顾某，字号长风。」'
+      },
+      {
+        character: '柳三娘',
+        fact: '缆绳又松了，得重新系过',
+        evidence: '船娘点点头，又低头去解缆绳'
+      }
+    ]
+  })
+  const knowledgeBeforeF = knowledgeCalls
+  const archiveBeforeF = archiveCalls
+  const round3 = await captureLogs(async () => {
+    archive.scheduleEventExtraction(main)
+    await archive.eventExtractionSettled()
+  })
+  const askF = seen.filter((s) => s.system.startsWith('你是人物所知记录员')).at(-1)
+  const fEvents = store.listEvents([chF.id])
+  ok(
+    '正文有报名字的迹象、已知的「得知」里只有别的类型：补问一次（身份行不变、仍只一次；出场的人都报过称呼所以不带称呼段），并留一行日志说明原因',
+    knowledgeCalls === knowledgeBeforeF + 1 &&
+      archiveCalls === archiveBeforeF + 1 &&
+      askF?.system.startsWith('你是人物所知记录员，只输出 JSON。') &&
+      !askF.system.includes('## aliases（顺带补记称呼）') &&
+      askF.user.includes(CONTENT_F) &&
+      askF.user.includes('〔人物表〕') &&
+      round3.logs.some(
+        (l) =>
+          l.includes('[archive]') &&
+          l.includes(
+            `第 ${posF} 章正文有报名字 / 亮身份的字样，而已记下的「得知」里没有姓名 / 身份类的事实，补问一次`
+          )
+      )
+  )
+  ok(
+    '补问任务点名只补姓名 / 身份类（fact 写法示例、其余类型不必重复）并带正反例；系统提示照旧带方向正反例',
+    askF.user.includes('这次只补这一类') &&
+      askF.user.includes('谁得知了谁的名字、字号、姓氏、身份或来历') &&
+      askF.user.includes('「对方名叫裴渡」「账房姓沈」「对方是渡口账房的先生」') &&
+      askF.user.includes('其余类型的「得知」已经记下，不必重复。') &&
+      !askF.user.includes('其余类型的也一并列出') &&
+      askF.user.includes('正例：') &&
+      askF.user.includes('反例：') &&
+      askF.system.includes('最容易漏的是「得知对方的姓名、身份或来历」') &&
+      askF.system.includes('甲把自己的名字告诉乙，记「乙得知甲的名字」') &&
+      askF.system.includes('「告知」「嘱咐」「问」')
+  )
+  ok(
+    '补问救回「X得知Y名叫Z」：逐条带原句核对，落成「X得知：…」事件进已知清单；重复的低价值所知不重复落事件',
+    JSON.stringify(factsOf(liu.id, chF.id)) ===
+      JSON.stringify(['缆绳又松了，得重新系过', '对方名叫顾长风，字号长风']) &&
+      fEvents.length === 2 &&
+      fEvents.some(
+        (e) =>
+          e.description === '柳三娘得知：对方名叫顾长风，字号长风' &&
+          e.evidence === '「在下顾某，字号长风。」' &&
+          e.characters.join() === '柳三娘'
+      ) &&
+      round3.logs.some((l) => l.includes(`[archive] 第 ${posF} 章补问补到 1 条「得知」`)) &&
+      !round3.logs.some((l) => l.includes('仍没有姓名 / 身份类'))
+  )
+
+  // 正文没有报名字的迹象、已有别的类型的已知：不补问
+  const chG = store.insertChapter({
+    lineId: main,
+    parentChapterId: chF.id,
+    title: '过江',
+    content: CONTENT_G,
+    summary: '',
+    meta: {}
+  })
+  archiveQueue.push({
+    events: [
+      {
+        type: 'place',
+        characters: ['柳三娘', '顾长风'],
+        place: '对岸',
+        desc: '柳三娘送顾长风过江',
+        evidence: '柳三娘撑船离了岸',
+        learned: [{ character: '柳三娘', fact: '顾长风要过江去' }]
+      }
+    ]
+  })
+  const archiveBeforeG = archiveCalls
+  await captureLogs(async () => {
+    archive.scheduleEventExtraction(main)
+    await archive.eventExtractionSettled()
+  })
+  ok(
+    '正文没有报名字的迹象、已有别的类型的已知：不补问（不增加无谓调用）',
+    knowledgeCalls === knowledgeBeforeF + 1 &&
+      archiveCalls === archiveBeforeG + 1 &&
+      store.unarchivedChapters([chG]).length === 0 &&
+      factsOf(liu.id, chG.id).length === 1
+  )
+
+  // 正文有报名字的迹象、但主抽取已记下姓名类的所知：不补问
+  const chH = store.insertChapter({
+    lineId: main,
+    parentChapterId: chG.id,
+    title: '报门',
+    content: CONTENT_H,
+    summary: '',
+    meta: {}
+  })
+  archiveQueue.push({
+    events: [
+      {
+        type: 'event',
+        characters: ['裴小川', '顾长风'],
+        place: '',
+        desc: '裴小川报了名号',
+        evidence: '「在下裴小川，是账房先生沈青梧的学徒。」',
+        learned: [{ character: '顾长风', fact: '对方名叫裴小川，是沈青梧的学徒' }]
+      }
+    ]
+  })
+  const archiveBeforeH = archiveCalls
+  await captureLogs(async () => {
+    archive.scheduleEventExtraction(main)
+    await archive.eventExtractionSettled()
+  })
+  ok(
+    '正文有报名字的迹象、但已知里已有姓名类的所知：不补问',
+    knowledgeCalls === knowledgeBeforeF + 1 &&
+      archiveCalls === archiveBeforeH + 1 &&
+      JSON.stringify(factsOf(gu.id, chH.id)) === JSON.stringify(['对方名叫裴小川，是沈青梧的学徒'])
+  )
+
+  // 正文有报名字的迹象、但人物表里没有人出场：补问也记不到谁头上，不问
+  const chI = store.insertChapter({
+    lineId: main,
+    parentChapterId: chH.id,
+    title: '江风',
+    content: CONTENT_I,
+    summary: '',
+    meta: {}
+  })
+  archiveQueue.push({ events: [] })
+  const archiveBeforeI = archiveCalls
+  await captureLogs(async () => {
+    archive.scheduleEventExtraction(main)
+    await archive.eventExtractionSettled()
+  })
+  ok(
+    '正文有报名字的迹象、但人物表里没有人出场：不补问',
+    knowledgeCalls === knowledgeBeforeF + 1 &&
+      archiveCalls === archiveBeforeI + 1 &&
+      store.unarchivedChapters([chI]).length === 0
+  )
+
+  // 补问没补回姓名类：只记一条日志，不再追问（最多一次）
+  dbMod.getDb().prepare('DELETE FROM archive_marks WHERE chapter_id = ?').run(chF.id)
+  archiveQueue.push(answerF)
+  knowledgeQueue.push({ learned: [] })
+  const archiveBeforeRerun = archiveCalls
+  const round3Again = await captureLogs(async () => {
+    archive.scheduleEventExtraction(main)
+    await archive.eventExtractionSettled()
+  })
+  ok(
+    '补问后仍没有姓名 / 身份类的「得知」：只记一条日志，不再追问',
+    knowledgeCalls === knowledgeBeforeF + 2 &&
+      archiveCalls === archiveBeforeRerun + 1 &&
+      round3Again.logs.some(
+        (l) =>
+          l.includes('[archive]') &&
+          l.includes(`第 ${posF} 章补问后仍没有姓名 / 身份类的「得知」（出场人物：`)
+      ) &&
+      !round3Again.logs.some((l) => l.includes('补问后已知清单仍为 0 条')) &&
+      JSON.stringify(factsOf(liu.id, chF.id)) === JSON.stringify(['缆绳又松了，得重新系过'])
   )
 
   // v3 库带着已有的档案数据升到 v4：补别称列，一行不少，升级前再留一份快照
