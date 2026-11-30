@@ -104,9 +104,17 @@ export function summaryProofreadSettled(lineId?: string, timeoutMs = 0): Promise
   const pending = (lineId ? [inflight.get(lineId)] : [...inflight.values()]).filter(
     (p): p is Promise<void> => Boolean(p)
   )
+  if (!pending.length) return Promise.resolve()
   const all = Promise.all(pending).then(() => undefined)
   if (timeoutMs <= 0) return all
-  return Promise.race([all, new Promise<void>((resolve) => setTimeout(resolve, timeoutMs))])
+  // 计时器在等完后清掉：不然它会吊着进程的事件循环，直到超时才肯退出（冒烟脚本就是这样白等 45 秒）
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, timeoutMs)
+    all.then(() => {
+      clearTimeout(timer)
+      resolve()
+    })
+  })
 }
 
 async function run(lineId: string): Promise<void> {
@@ -127,6 +135,8 @@ async function run(lineId: string): Promise<void> {
       }
       const epoch = dbEpoch()
       await proofread(chapter, pos, epoch)
+      // 调模型期间恢复过备份（库被换掉）：后面的步骤都基于旧库，整轮作罢
+      if (epoch !== dbEpoch()) return
     }
     console.warn(
       `[consolidate] 本轮校对了 ${MAX_STEPS} 章仍未追平，下一次取写作上下文时继续（line=${lineId.slice(0, 8)}）`
