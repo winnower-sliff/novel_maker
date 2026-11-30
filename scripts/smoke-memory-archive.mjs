@@ -75,6 +75,10 @@ const CONTENT_B = '柳三娘把乌篷船撑到对岸，收了三文钱。\n\n沈
 // 摘句规则用：第 1 段只有人物、第 3 段只有「码头」、第 4 段只有「乌篷船」，都凑不成「人物 × 关键词」或「两个关键词」
 const CONTENT_C =
   '沈青梧回到渡口，把湿透的外袍拧了拧。\n\n沈青梧想起乌篷船夜里不走的事，转身去了码头。\n\n码头上的灯笼一盏一盏灭了。\n\n乌篷船的缆绳松了。'
+// 二轮修正的样本：沈青梧报了名号、顾长风自报字号、裴小川喊了半声「师父——」（截断的残词）、船娘在船尾听见
+const CONTENT_D =
+  '沈青梧在船头报了名号：「在下沈青梧，渡口账房的先生。」\n\n顾长风接过名帖，唤他沈师傅，又说：「顾某字号长风。」\n\n「师父——」后生裴小川喊了一声，被浪声打断。\n\n船娘在船尾听见，知道账房姓沈。'
+const CONTENT_E = '三娘问艄公：「阿大，几点了？」阿二在旁笑。'
 
 // ── ① 旧结构造库：先用现行代码建一个全新库，再把阶段二加的表全删掉、人物别称列删掉、版本号退回 2，灌入旧数据 ──
 dbMod.getDb()
@@ -146,12 +150,12 @@ const defaultArchive = (user) => {
           learned: [{ character: '林晚', fact: '黑陶罐罐底刻着沈字' }]
         },
         {
+          // 原句对不上被丢弃的那条不挂 learned：挂了就按二轮修正触发补问（见下面「通名」那一章），这里只验「有内容就不补问」
           type: 'event',
           characters: ['林晚'],
           place: '渡口',
           desc: '这条的原句是编的',
-          evidence: '林晚在码头上买了一把新伞。',
-          learned: [{ character: '林晚', fact: '不该被记下' }]
+          evidence: '林晚在码头上买了一把新伞。'
         },
         {
           type: 'relation',
@@ -295,7 +299,7 @@ try {
     archiveCalls === 3 &&
       seen.find((s) => s.system.includes('全书档案维护员'))?.user.includes('《灰袍人》')
   )
-  ok('已知清单有内容时不补问（补问 0 次）', knowledgeCalls === 0)
+  ok('已知清单有内容、也没有「得知」随事件被丢弃时不补问（补问 0 次）', knowledgeCalls === 0)
   ok(
     '抽取提示词：必记类别、别称、已知清单必答、3-10 条都写明了',
     seen
@@ -309,6 +313,28 @@ try {
           s.system.includes('得知对方的姓名') &&
           s.system.includes('3-10 条')
       )
+  )
+  const archiveSeen = () => seen.filter((s) => s.system.includes('全书档案维护员'))
+  ok(
+    '抽取提示词（二轮修正）：称呼是必答项（逐个报、只叫本名写「无」、类型示例、不要只报第一个）、「得知」方向正反例',
+    archiveSeen().every(
+      (s) =>
+        s.system.includes('## aliases（本章正文里对人物表里的人用了什么称呼）—— 必答项') &&
+        s.system.includes('老艄公 / 艄公 / 船娘') &&
+        s.system.includes('老头子 / 后生 / 老板娘 / 茶娘') &&
+        s.system.includes('顾先生 / 沈师傅') &&
+        s.system.includes('不要只报第一个') &&
+        s.system.includes('"alias":"无"') &&
+        s.system.includes('至少两个汉字') &&
+        s.system.includes('甲把自己的名字告诉乙，记「乙得知甲的名字」') &&
+        s.system.includes('「告知」「嘱咐」「问」')
+    )
+  )
+  ok(
+    '抽取任务里带「本章出场」名单（按本名与已有别称现算，没人出场也写明），并要求逐个报称呼',
+    archiveSeen().some(
+      (s) => s.user.includes('〔本章出场〕林晚') && s.user.includes('逐个报出本章出场人物的称呼')
+    ) && archiveSeen().some((s) => s.user.includes('〔本章出场〕（人物表里的人都没出场）'))
   )
   ok('第 1 章落库 2 条事件（原句对不上正文的那条被丢弃）', ch1Events.length === 2)
   ok(
@@ -988,6 +1014,178 @@ try {
       searchProject(aliasLine.id, '柳三娘').data.includes('（该段以『船娘』称呼）')
   )
   store.activateLine(book.id, main)
+
+  // ── ⑩-2 二轮修正：事件被丢弃时连带丢的「得知」留痕并触发补问；别称必答、残词被拒、补问顺带问称呼 ──
+  const gu = store.saveCharacter({ lineId: main, name: '顾长风', role: '船行东家' })
+  const pei = store.saveCharacter({ lineId: main, name: '裴小川', role: '学徒' })
+  const chD = store.insertChapter({
+    lineId: main,
+    parentChapterId: store.listChapters(main).at(-1)?.id ?? '',
+    title: '通名',
+    content: CONTENT_D,
+    summary: '',
+    meta: {}
+  })
+  const posD = posOf(chD.id)
+  // 主抽取：一条原句对得上、带顾长风的「得知」（已知清单不为空——按旧规则不会补问）；另一条原句是编的，
+  // 上面挂着沈青梧的一条「得知」（随事件丢弃 → 留痕并触发补问）和一条人物表里查无此人的。
+  // 称呼：沈青梧报了「沈师傅」，另带两个截断的残词和一个「无」；柳三娘 / 顾长风 / 裴小川一个称呼都没报
+  archiveQueue.push({
+    events: [
+      {
+        type: 'event',
+        characters: ['沈青梧', '顾长风'],
+        place: '船头',
+        desc: '沈青梧报了名号',
+        evidence: '在下沈青梧，渡口账房的先生。',
+        learned: [{ character: '顾长风', fact: '对方名叫沈青梧，是渡口账房的先生' }]
+      },
+      {
+        type: 'relation',
+        characters: ['沈青梧', '顾长风'],
+        place: '船头',
+        desc: '这条的原句是编的',
+        evidence: '顾长风把名帖撕了。',
+        learned: [
+          { character: '沈青梧', fact: '对方字号长风' },
+          { character: '查无此人', fact: '随事件一起丢了也不记' }
+        ]
+      }
+    ],
+    aliases: [
+      { character: '沈青梧', alias: '沈师傅' },
+      { character: '沈青梧', alias: '师父——' },
+      { character: '沈青梧', alias: '师父……' },
+      { character: '沈青梧', alias: '无' },
+      { character: '船尾', alias: '船娘' }
+    ]
+  })
+  // 补问：补回一条新的「得知」、重复顾长风那条（不重复落事件）、顺带报出裴小川的「后生」；
+  // 顾长风写「无」和写成本名的都不记，「小——」是残词
+  knowledgeQueue.push({
+    learned: [
+      { character: '柳三娘', fact: '账房姓沈', evidence: '船娘在船尾听见，知道账房姓沈。' },
+      {
+        character: '顾长风',
+        fact: '对方名叫沈青梧，是渡口账房的先生',
+        evidence: '在下沈青梧，渡口账房的先生。'
+      }
+    ],
+    aliases: [
+      { character: '裴小川', alias: '后生' },
+      { character: '顾长风', alias: '无' },
+      { character: '顾长风', alias: '顾长风' },
+      { character: '裴小川', alias: '小——' }
+    ]
+  })
+  const knowledgeBefore = knowledgeCalls
+  const round2 = await captureLogs(async () => {
+    archive.scheduleEventExtraction(main)
+    await archive.eventExtractionSettled()
+  })
+  const dEvents = store.listEvents([chD.id])
+  const askD = seen.filter((s) => s.system.startsWith('你是人物所知记录员')).at(-1)
+  const factsOf = (id, chapterId) =>
+    (store.listKnowledge([id]).get(id) ?? [])
+      .filter((k) => k.chapterId === chapterId)
+      .map((k) => k.fact)
+  ok(
+    '事件被丢弃时，挂在它上面的「得知」逐条留痕（谁 + 得知内容 + 所引原句 + 原因「随所属事件被丢弃」），本身不进已知清单；查无此人的照旧归到「不在人物表」留痕',
+    round2.warnings.some(
+      (w) =>
+        w.includes(`[archive] 第 ${posD} 章有 1 条「得知」随所属事件被丢弃，不记：`) &&
+        w.includes('沈青梧｜对方字号长风｜所引原句「顾长风把名帖撕了。」')
+    ) &&
+      round2.warnings.some((w) => w.includes('查无此人｜随事件一起丢了也不记')) &&
+      !factsOf(shen.id, chD.id).includes('对方字号长风')
+  )
+  ok(
+    '已知清单有内容、但有「得知」随事件被丢弃：照样补问一次（身份行不变、仍只一次）；补回的落成「X得知：…」事件，与主抽取已记下的同一件事不重复落事件',
+    knowledgeCalls === knowledgeBefore + 1 &&
+      dEvents.length === 2 &&
+      dEvents.some(
+        (e) =>
+          e.description === '柳三娘得知：账房姓沈' &&
+          e.evidence === '船娘在船尾听见，知道账房姓沈。' &&
+          e.characters.join() === '柳三娘'
+      ) &&
+      JSON.stringify(factsOf(liu.id, chD.id)) === JSON.stringify(['账房姓沈']) &&
+      JSON.stringify(factsOf(gu.id, chD.id)) ===
+        JSON.stringify(['对方名叫沈青梧，是渡口账房的先生']) &&
+      round2.logs.some((l) => l.includes(`[archive] 第 ${posD} 章补问补到 1 条「得知」、1 个称呼`))
+  )
+  ok(
+    '补问提示（二轮修正）：身份行不变，点名别漏「得知对方的姓名、身份或来历」，带方向正反例',
+    askD?.system.startsWith('你是人物所知记录员，只输出 JSON。') &&
+      askD.system.includes('最容易漏的是「得知对方的姓名、身份或来历」') &&
+      askD.system.includes('甲把自己的名字告诉乙，记「乙得知甲的名字」') &&
+      askD.system.includes('「告知」「嘱咐」「问」')
+  )
+  ok(
+    '别称残词被拒并留痕：带破折号 / 省略号的不是纯汉字；答「无」不算称呼、不留痕',
+    round2.warnings.some(
+      (w) =>
+        w.includes(`[archive] 第 ${posD} 章有 3 个称呼没过核对，不记：`) &&
+        w.includes('沈青梧→师父——（不是纯汉字') &&
+        w.includes('沈青梧→师父……（不是纯汉字') &&
+        w.includes('船尾→船娘（不在人物表里）') &&
+        !w.includes('沈青梧→无')
+    ) &&
+      round2.warnings.some(
+        (w) =>
+          w.includes(`[archive] 第 ${posD} 章补问有 1 个称呼没过核对`) &&
+          w.includes('裴小川→小——（不是纯汉字')
+      ) &&
+      aliasesOf(shen.id) === JSON.stringify(['沈师傅'])
+  )
+  ok(
+    '出场人物一个称呼都没报上：补问顺带问称呼（任务里点名这些人、应答形状多一个 aliases），问来的落库到该人物；写「无」、写成本名的都不记',
+    aliasesOf(pei.id) === JSON.stringify(['后生']) &&
+      aliasesOf(gu.id) === '[]' &&
+      askD?.system.includes('## aliases（顺带补记称呼）') &&
+      askD.user.includes('"aliases":[{"character"') &&
+      /还没报上任何称呼：([^—]+)——/.exec(askD.user)?.[1]?.split('、').sort().join() ===
+        '柳三娘、顾长风、裴小川'.split('、').sort().join()
+  )
+  // 出场的人都报过称呼：补问只问「得知」，提示词、任务与应答形状都不带称呼
+  const chE = store.insertChapter({
+    lineId: main,
+    parentChapterId: chD.id,
+    title: '对答',
+    content: CONTENT_E,
+    summary: '',
+    meta: {}
+  })
+  archiveQueue.push({
+    events: [
+      {
+        type: 'event',
+        characters: ['柳三娘', '阿大'],
+        place: '船上',
+        desc: '三娘问阿大时辰',
+        evidence: '三娘问艄公：「阿大，几点了？」'
+      }
+    ],
+    aliases: [
+      { character: '柳三娘', alias: '三娘' },
+      { character: '阿大', alias: '艄公' },
+      { character: '阿二', alias: '艄公' }
+    ]
+  })
+  knowledgeQueue.push({ learned: [] })
+  await captureLogs(async () => {
+    archive.scheduleEventExtraction(main)
+    await archive.eventExtractionSettled()
+  })
+  const askE = seen.filter((s) => s.system.startsWith('你是人物所知记录员')).at(-1)
+  ok(
+    '出场的人都报过称呼时，补问只问「得知」：提示词、任务与应答形状都不带称呼',
+    knowledgeCalls === knowledgeBefore + 2 &&
+      store.unarchivedChapters([chE]).length === 0 &&
+      !askE?.system.includes('## aliases（顺带补记称呼）') &&
+      !askE?.user.includes('还没报上任何称呼') &&
+      !askE.user.includes('"aliases"')
+  )
 
   // v3 库带着已有的档案数据升到 v4：补别称列，一行不少，升级前再留一份快照
   const beforeUpgrade = {
