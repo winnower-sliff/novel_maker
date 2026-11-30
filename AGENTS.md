@@ -53,13 +53,14 @@
 - **模块纪律**：tsc 直出 ESM、无 bundler，`module=NodeNext`——相对 import 必须带 `.js`，目录导入要写到文件（`./handlers/index.js`）。两套 tsconfig 都是 `strict` + `noUncheckedIndexedAccess` + `erasableSyntaxOnly`（不写 enum、参数属性这类不可擦除语法）。
 - **数据层**（`db.ts` + `store.ts`）：内置 `node:sqlite`，**一律不用原生模块**。表：books / lines / chapters / chapter_versions / cards / characters / foreshadows / memories / messages / jobs / samples / sample_sections /
   events / character_knowledge / archive_marks（阶段二的全书档案）。
-  `SCHEMA_VERSION`（`PRAGMA user_version`，现为 3）——改表结构或 migrate 时 +1，老库升级前自动留快照。
+  `SCHEMA_VERSION`（`PRAGMA user_version`，现为 4）——改表结构或 migrate 时 +1，老库升级前自动留快照。
+  `characters.aliases`（人物别称，JSON 数组，v4 加的列）由 `appendCharacterAliases` 只增不删地追加，别称是正文怎么叫这个人的检索线索、不是人物的所知。
   全文索引 `search_fts`（FTS5 虚表，只有章节正文段落）**不在 SCHEMA 里**：由 `searchIndex.ts` 第一次用到时探测着建，本机 SQLite 不带 FTS5 也不影响开库。
 - **分叉树**：每本书一条激活线，可从任意章之后开新线；不分卷、不合并、无状态机、无真删除（一切重来 = 分叉）。
   - `effectiveChapters(lineId)` = 分叉点章所在线的有效章里到它为止（含）的前缀 + 本线章节按序拼接，是分叉树的核心读操作——**按位置截取**，分叉点章可以是直接父线的章，也可以是更早祖先线继承下来的章。
     分叉点章不在时（历史遗留）才用 `lines.fork_order` 兜底：只拿它比较直接父线自己的章，继承来的祖先章全部保留；起点章不可删。
   - **「第 N 章」= 本线有效章序列里的位置**：本线自己的章序号（`order_no`）从 1 重排，跨线不可比——要定位一章用章节 id。
-  - `forkLine` 在事务里深拷贝 cards / characters / foreshadows，设定各线独立演化；前情梗概在覆盖范围没越过分叉点时一并带过去，各线此后独立演化。
+  - `forkLine` 在事务里深拷贝 cards / characters / foreshadows，设定各线独立演化；人物的别称随副本整份带走（不按分叉点截断）；前情梗概在覆盖范围没越过分叉点时一并带过去，各线此后独立演化。
     人物的已知清单跟着人物副本走，只带分叉点之前那些章带来的所知；事件挂章节、各线共享祖先章的事件，不拷贝。
   - 删除（删书 / 线 / 卡 / 人物 / 伏笔）前自动 `snapshotDb` 留快照；归档 = `book:update {archived:true}`（内容全保留），彻底删除走 `book:delete`（带确认参数）。
 - **数据安全**（`backup.ts`）：每日一份 gzip 备份（近 7 天全留，更早每周 1 份共 8 桶）；删除前快照只留最新 30 份，manual / pre-migrate / pre-restore 永不自动清。
@@ -85,21 +86,27 @@
   旧的逐章压缩块（`kind=legacy`）只读保留、不再新增，仅在首次合并时当参考材料、没有 `running` 时回退注入。
   改稿（`revise_chapter` / `job:startRevise`）成功后同样走后台：按新正文重写该章纪要，再对梗概做增量合并。
   改到子线也继承的章（在分叉点之前）时，那些线的梗概行删掉，下次进入时整份重建；它们的合并恰好在跑，那步作废、下一步重算。
-- **事件时间线与人物已知清单（全书档案）**（`director/archive.ts`，阶段二）：每章入书后用 utility 槽按正文抽 3-8 条事件（类型 事件 / 关系变化 / 地点转移 / 伏笔、涉及人物、地点、一句话描述、本章原句），
-  落 `events`（挂章节 id）；同一次产出「谁因此得知了什么」追加进人物的已知清单 `character_knowledge`（挂人物，每人上限 30 条、超出丢最旧、同一件事只记一次）。
-  原句复用 `evidence.ts` 的归一化规则逐字核对，对不上的整条丢弃；人物表里查无此人的「得知」不记。**它只是参考材料**：不自动改设定卡、人物状态或正文，作者保留最终决定权。
+- **事件时间线与人物已知清单（全书档案）**（`director/archive.ts`，阶段二）：每章入书后用 utility 槽按正文抽 3-10 条事件（类型 事件 / 关系变化 / 地点转移 / 伏笔、涉及人物、地点、一句话描述、本章原句；提示词点名必记类别——关键行动、**没名字的新出场人物**、新物件、地点转移、关系变化、伏笔、人物得知的信息），
+  落 `events`（挂章节 id）；同一次产出「谁因此得知了什么」追加进人物的已知清单 `character_knowledge`（挂人物，每人上限 30 条、超出丢最旧、同一件事只记一次），以及「本章对人物表里的人用了什么称呼」积累成人物别称 `characters.aliases`。
+  原句复用 `evidence.ts` 的归一化规则逐字核对，对不上的整条丢弃并**逐条留痕**进 `[archive]` 日志（描述 + 所引原句截 120 字 + 原因：对不上 / 太短 / 没描述）；人物表里查无此人的「得知」同样不记、同样留痕。
+  **已知清单是必答项**：整章一条都没抽到、而本章出场（本名或别称在正文里出现，含这一章才报上来的别称）的人物不少于两人时，再补问一次只问「谁得知了什么」（独立身份行「你是人物所知记录员」，最多一次，仍为空只记日志）；补问的每条带原句核对，落成一条「X得知：…」事件挂进清单。
+  **别称**必须是本章正文里逐字出现的字样（服务端核对），不在人物表 / 等于本名 / 是别人的本名 / 不足 2 字的一律不记并留痕；只增不删，同一别称给几个人物时各记各的、不强行判归属；分叉随人物副本走。模型把别称当人名写时服务端按已知别称换回本名。
+  **它只是参考材料**：不自动改设定卡、人物状态或正文，作者保留最终决定权。
   「第 N 章」不落库，由读的一方按自己那条线的有效章序列现算。调度与梗概合并同款：fire-and-forget、失败只记日志并冷却 60 秒、同线串行、恢复过备份或章被改删则不写回；
   `archive_marks` 记每章抽取时的正文指纹——没抽过或正文改过（`noteRevisedForArchive`）的章才抽，抽过且没变不重复调模型，长书回填新的先抽（每轮至多 60 章）。
   钩子：入书（`jobs.onChapterCommitted`）、`get_write_context` / `delete_last_chapter` 后补建、三条改稿路径成功后重抽；删末章时它的事件 / 所知 / 抽取记录随章级联删除。
   同一章被多条线共享时，同名人物在各线的副本各记一份所知。
 - **写作简报**（`director/context.ts` 的 `buildStoryBrief`）：主智能体与写作子智能体共用同一份上下文——钉选设定 → 前情梗概 → 人物现状 → 未闭合伏笔 → 本章出场人物人设（含「已知」清单）→ 相关设定卡 → 相关前情 → 近 8 章纪要 → 已批准的本章计划。
-  写作子智能体的记忆简报以任务简报作 focus，会多带出场人物的人设（`characters.data`，最多 6 人，各带最近 6 条「已知」）与相关设定卡（非钉选里本章提到的，带完整 `data`，最多 5 张）；
-  **相关前情**（`search.pickRelated`）按简报里的人物（名单匹配）与关键词（分词，书里已有名目的优先、写作指令用词排除）挑最相关 6 条事件（人物 ×3 + 关键词 ×2/1，同分取较新的章）+ 3 段原文摘句（人物 × 关键词同时出现的段落，每章至多一段），都带章号，整段 ≤1500 字、标题注明「系统自动整理，以正文为准」；没有简报文本的通用简报只带最近 5 条事件。
+  写作子智能体的记忆简报以任务简报作 focus，会多带出场人物的人设（`characters.data`，最多 6 人，各带最近 6 条「已知」）与相关设定卡（非钉选里本章提到的，带完整 `data`，最多 5 张）；本章出场人物按**全部称呼**认（`store.mentionsCharacter`：本名或别称在简报里出现，简报写「船娘」也算点到柳三娘），人物现状 / 出场人物一行带「又称」；
+  **相关前情**（`search.pickRelated`）按简报里的人物（本名或别称匹配）与关键词（分词，书里已有名目的优先、写作指令用词排除）挑最相关 6 条事件（人物 ×3 + 关键词 ×2/1，同分取较新的章）+ 至多 3 段原文摘句，都带章号，整段 ≤1500 字、标题注明「系统自动整理，以正文为准」；没有简报文本的通用简报只带最近 5 条事件。
+  **摘句只取「简报里的人物（任一称呼）× 简报关键词」同一段里都出现的段落，没有人物时至少 2 个关键词同段**——逐段按字面核对、不走 FTS（有没有 FTS5 结果一致），只按人物兜底的段落不要（真实模型抽查出过「沈青梧没往码头去」），一条都不够就少给甚至不给，不硬凑。
   `books.styleSample` 作「文风范例」，连同红线 / 正负词 / 文风 / 目标字数由服务端自动附进写手的系统提示（硬约束在前、记忆简报在后），`genStyleRefs` 按简报检索一段范文作起点。
 - **全书检索**（`searchIndex.ts` 分词与索引、`search.ts` 的 `searchProject`，`search_project` 工具用它）：写入与查询都用 `Intl.Segmenter('zh', word)` 分词——分词器不认识人名，所以原文里相邻的单字两两成词（「林晚蹲」→ 林晚、晚蹲），虚词与提问套话是停用词。
   章节正文段落进 FTS5 表 `search_fts`（BM25），入书 / 改稿同步重建该章、删章即删，每次换库后自检一次补上缺的章、清掉孤儿；标题 / 纪要 / 设定卡 / 人物 / 伏笔 / 事件体量小，查询时在内存里用同一套分词与 BM25 打分。
   任何查询先做原样子串命中（排在最前、按章序——「最早哪章出现」看第一条），再补分词命中（按相关度；多个词先要求全中，全中没有放宽到任一）；短词（不足 3 字或分词后为空）只走原样命中。
   没有 FTS5 时正文退回 LIKE 筛候选 + 内存打分（`searchProject` 的 `scan` 选项可强制走这条路）。每条命中带本线「第 N 章」、出处类型、摘句；只在纪要或标题里命中的逐条写明「正文里没有，以正文为准」，全部正文都没命中再加一行总提示。
+  **按人名查时连同别称一起找**（`aliasExpansion`）：查询里点了名的人物（本名或别称，`store.callNamesOf`），其余称呼也按原样找一遍——正文写「船娘」，搜「柳三娘」也查得到那场戏，反过来搜「船娘」也查得到写本名的段；靠称呼才命中的行标明「该段以『船娘』称呼」（查询用的是别称时标「以本名『柳三娘』称呼」），开头一行写明展开成了哪些称呼，全部正文都没有原样出现时加一行提示。
+  「柳三娘」里含有「三娘」：判断某段用了哪个称呼要先遮掉同一人物更长的称呼（`termAt`），写本名的段不能标成以『三娘』称呼。人物行带「又称」；`get_character` 的 name、`list_characters` 的 q 同样认别称。
 - **agent 循环**（`agent/loop.ts`）：`maxTurns` 30；每轮重建系统提示，注入书的基础信息、红线、正负词、文风与记忆简报（前情梗概 + 主要人物名单），稳定内容在前、动态在后（DeepSeek 前缀缓存按前缀命中），防长程遗忘。主智能体的拦截工具 `finish` / `write_chapter_draft` / `read_last_draft` / `commit_chapter` / `revise_chapter` / `spawn_subagent` 内联在 loop.ts；
   普通 CRUD 工具在 `agent/tools.ts`（读 / 写 / 删 / 线操作四类），返回 `{ok, summary, data, card?, cardMeta?}`——summary / card / cardMeta 给作者的工具卡（card = 展开后的详情，缺省用 data；cardMeta 并进卡片 meta，如累计字数、任务简报摘要），data 给 LLM（上限 30000 字）；**模型只看 data**。
   - free 模式（`job:startChat`，历史取最近 12 条 chat 消息）没有写章权限：意图工具 `propose_chapter` / `request_review` / `request_audit` 转成排队任务或文本回报。
@@ -144,10 +151,10 @@
   临时目录建在 `%LOCALAPPDATA%\Temp`（`nm-` 前缀），每套用完自己删——公共收尾在 `scripts/temp-dir.mjs`（先等子进程退出、关本进程的 sqlite 句柄，再删；被占用就重试）。
   总入口每套跑前 / 跑后比对 Temp 下的 `nm-*` 目录，留下没删的点名并判该套失败。
   - LLM 桩（`smoke-m3-stub.mjs` 端口 3923、`smoke-llm-stub.mjs` 端口 3922）是**队列式**的：每来一次 `/v1/chat/completions` 弹出下一个预设响应，调用顺序一变就全盘错位。改 prompt 步数或增减工具调用轮，都要同步改队列。
-    后台记忆调用（前情梗概合并 / 改稿后重写章纪要，身份行在 `director/storyRecap.ts`；章后抽事件时间线「你是全书档案维护员」，身份行在 `director/archive.ts`）与主链路并发到达、顺序不定，走桩的**旁路应答**（按系统提示的身份行识别，不吃队列）；新增后台模型调用照此办理，不要去关功能迁就队列——三个桩（`smoke-m3-stub` / `smoke-writer-subagent` / `smoke-memory`）要一起加，漏一个就会吃掉别的队列。
+    后台记忆调用（前情梗概合并 / 改稿后重写章纪要，身份行在 `director/storyRecap.ts`；章后抽事件时间线「你是全书档案维护员」、已知清单补问「你是人物所知记录员」，身份行都在 `director/archive.ts`）与主链路并发到达、顺序不定，走桩的**旁路应答**（按系统提示的身份行识别，不吃队列）；新增后台模型调用照此办理，不要去关功能迁就队列——三个桩（`smoke-m3-stub` / `smoke-writer-subagent` / `smoke-memory`）要一起加，漏一个就会吃掉别的队列。
     子智能体的调用与主循环嵌套到达，同样按 system 身份行路由到**独立队列**（`WRITER_QUEUE` / `RESEARCH_QUEUE`，不吃主队列；身份行「你是写作子智能体」在 `agent/writer.ts`、「你是只读调查员」在 `agent/loop.ts`）。写章队列里没有正文响应：交稿、退回、回改、回执都在写手队列里。
   - `smoke-memory.mjs` 不起 dist 服务：直接调 dist 模块，模型请求打到脚本内的桩（端口 3980），合并是否落库靠 `storyRecapSettled()` 等待。
-  - `smoke-memory-archive.mjs`（全书档案，桩端口 3978）同样直调 dist 模块：v2 旧库迁到 3 后旧数据一行不少、事件抽取与原句校验、已知清单上限、检索命中带章号与出处 / 短词兜底 / 只在纪要命中的标注、改稿重抽与索引同步、删末章、分叉线章号与所知继承、相关前情注入、抽取失败冷却；抽取是否落库靠 `eventExtractionSettled()` 等待。
+  - `smoke-memory-archive.mjs`（全书档案，桩端口 3978）同样直调 dist 模块：v2 旧库迁到最新后旧数据一行不少、v3 库带着档案数据升到 v4 一行不少、事件抽取与原句校验（丢弃的逐条进日志）、已知清单上限与补问（最多一次、仍为空只记日志）、别称落库与核对 / 按本名查到用别称写的段并标注 / 相关前情认得出别称 / 摘句必须关键词共现 / 分叉带走、检索命中带章号与出处 / 短词兜底 / 只在纪要命中的标注、改稿重抽与索引同步、删末章、分叉线章号与所知继承、抽取失败冷却；抽取是否落库靠 `eventExtractionSettled()` 等待。
   - `smoke-writer-subagent.mjs` 自带按身份行路由的桩（端口 3976）并订阅 SSE，覆盖交稿 / 退回 / 回执 / 超轮 / 取消 / 三条改稿路径，以及时间轴可见性（派写手卡带简报、写手的卡带累计字数、进度事件与 payload 落库、卡片详情不带正文）。
   - 桩开关：`SKIP_ONBOARD=1`（已开书续写）、`CHAT_FIRST=1`、`CHAT_IN_QUEUE=0`、`AGENT_MODE=1`、`PLAN_MODE=1`、`SUBAGENT=1`。带 LLM 的冒烟脚本都设 `negativeWords`（如 `['忽然']`），对齐桩的写手队列（交两段 → 被退回 → 改 → 复检 → 回执）。
 
@@ -156,7 +163,7 @@
 1. **systray 1.0.5**：CJS 老包，ESM default import 拿到的是 `module.exports`，构造函数在 `.default` 上——`tray.ts` 手写窄接口 + 运行时解包，勿改回 `import SysTray from 'systray'` 直接 `new`。
 2. **zod4**：`z.record(enumKey, V)` 表示枚举的每个键都必需；要 partial 语义必须用 `z.partialRecord`（`SettingsPatchSchema` 的 profiles / apiKeys / routing 中过招）。
 3. **save_* 部分更新要三层同步**：store 层 `input.x ?? old.x` 兜底还不够——`contract.ts` 的 InputSchema 若仍 `min(1)` 必填，HTTP invoke 链路照样拒；tools.ts 入参用 `typeof x === 'string' && x ? x : undefined` 防空串穿透。新 save 工具 / 通道必须遵守这套语义。起因：AI `save_character` 只传 id 没传 name，把人物名清空。
-4. **`forkLine` 的 `COPY_COLUMNS` 写死列名**：给 cards / characters / foreshadows 改表列，必须同步这份白名单，否则新线丢字段（m2 冒烟实锤）。
+4. **`forkLine` 的 `COPY_COLUMNS` 写死列名**：给 cards / characters / foreshadows 改表列，必须同步这份白名单，否则新线丢字段（m2 冒烟实锤；v4 加 `characters.aliases` 时同步过）。
 5. **思考吃满输出预算 = 静默空响应**：`finish_reason=length` 且无正文无工具时不要静默退出——loop.ts 推 nudge，补救轮 maxTokens 翻倍，2 次仍空才返回可见错误。判据：usage 的 out 恰好等于上限值。
 6. **「光说不练」**：白话承诺「这就改」但本轮没有工具调用，会直接结束任务——loop.ts 用正则识别并强制追问（最多 2 次）。
 7. **APK 自更新按 versionCode 隔离**：下载文件名曾固定，旧包残留字节数 ≥ 新包时被 size 判据误判「已完整」，反复装旧版。现下载 / 状态 / 安装都带 versionCode，文件存 `nm-<vc>.apk`。完整性判据不能只比 size，必须绑定版本身份。
@@ -180,6 +187,7 @@
 
 21. **FTS5 虚表不能写进 `db.ts` 的 SCHEMA**：本机 SQLite 若不带 FTS5，`db.exec(SCHEMA)` 会直接抛、整库打不开。`search_fts` 由 `searchIndex.ts` 探测着建（带不了就退回 LIKE + 内存打分），每次换库后重新探测。
     另外 `tsc` 报类型 / 语法错误时照样会吐 `dist`（没开 `noEmitOnError`）——build 报错后别拿 dist 跑冒烟，那可能是半新半旧的产物；冒烟前先看 build 的退出码。
+22. **别称常是本名的一部分（「三娘」⊂「柳三娘」）**：拿 `includes` 判断「查询 / 这段用了哪个称呼」会两头出错——查询写本名时别称被子串匹配吞掉、不展开；正文写本名的段被标成「以『三娘』称呼」。判断前先把同一人物更长的称呼遮掉（`search.ts` 的 `termAt`），只认露在外面的出现；只是判断「有没有提到这个人」则子串匹配就够。
 
 ## 入口
 
