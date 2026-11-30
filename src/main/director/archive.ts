@@ -16,6 +16,9 @@ import { callJson } from './callJson.js'
  * - 已知清单是必答项：真实模型抽查里同一章重放有两次为空、漏掉「得知对方姓名」这类关键信息——
  *   整章一条都没抽到而本章出场的人物不少于两人，或有「得知」随被丢弃的事件一起丢了时，再补问一次只问「谁得知了什么」
  *   （最多一次，仍为空只记日志）；有出场的人物一个称呼都没报上时，同一次补问顺带问称呼，不为称呼单独多调一次。
+ * - 姓名与身份不漏：真实模型重放同一章，一条低价值所知就让「全空」不成立，关键的「某得知某姓名」那条却恰好随事件被丢。
+ *   正文有报名字 / 亮身份的字面迹象、而已记下的「得知」里没有一条像姓名 / 身份类事实时也补问（同样只一次），
+ *   提示点名只补这一类；没有迹象、已有姓名类事实或没有人物表里的人出场时不多问。
  * - 称呼也是必答项：提示词列出本章出场的人、要求逐个报（只叫本名的写「无」）——抽查里模型只报了头一个人的称呼，
  *   同章另外两人的「老艄公」「后生」全漏。别称得是至少两个汉字，不带省略号 / 破折号（截下来的残词）；只增不删。
  * - 没抽过、或正文改过（指纹对不上）的章才抽；抽过且正文没变不重复调模型。
@@ -59,6 +62,17 @@ const LEARNED_RULES = `- 必须记下来的：得知对方的姓名、身份或�
 - character 必须是人物表里的名字（原样）；人物表里没有的人不写进 learned，但可以作为事件的涉及人物。
 - fact 一句话写「得知了什么」，站在这个人物的视角（写「对方名叫裴渡」，不写「沈青梧得知对方名叫裴渡」）。`
 
+/**
+ * 正文里「报名字 / 亮身份」的字面迹象：只决定要不要为这一类多问一次，不决定记什么，所以放宽了认。
+ * 「叫」排除掉只是在喊、使唤的搭配（前接喊 / 尖叫 / 吼叫……，后接叫道 / 叫他 / 叫了……），免得章章有人「叫道」就章章多问；
+ * 「在下」排除在下面 / 在下风，「姓」排除百姓。
+ */
+const NAMING_CUE =
+  /名字|名叫|姓名|真名|本名|化名|自称|原名|名号|身份|其实是|原来是|在下(?![面边里头风])|(?<!百)姓|(?<![喊尖惨吼鸣嚎啼惊嘶大狂怒呼哀])叫(?![道喊嚷唤卖好绝苦停嚣阵座花化声他她它你我这那了着得起来去个住醒回进出上下走开])/
+/** 已知清单里像「姓名 / 身份」类事实的条目（按字面判断）：记下了一条就不再为这一类补问 */
+const NAME_FACT =
+  /名字|名叫|叫|姓名|真名|本名|化名|自称|原名|名号|字号|身份|其实是|原来是|来历|(?<!百)姓/
+
 /** 称呼的类型示例（抽取与补问两处提示共用） */
 const ALIAS_KINDS =
   '职业称谓（老艄公 / 艄公 / 船娘）、亲属称谓（舅舅 / 师妹）、泛称（老头子 / 后生 / 老板娘 / 茶娘）、「姓 + 称谓」（顾先生 / 沈师傅）、诨名'
@@ -85,6 +99,8 @@ const ARCHIVE_SYSTEM = `${ARCHIVE_ROLE}
 
 ## learned（谁因此得知了什么）—— 必答项
 - 每一条事件都要问一遍：这件事让人物表里的谁「得知 / 发现 / 意识到 / 被告知 / 认出」了什么他此前不知道的信息？有就写进这条事件的 learned；确实没有才留空。
+- 姓名与身份单独过一遍（必答小项）：本章谁报了名字、字号、姓氏或身份，被人物表里的谁听去了、认下了？有就记进报出名字那条事件的 learned，
+  fact 写成「对方名叫裴渡」「账房姓沈」「对方是渡口账房的先生」这样的事实；没有就不记，不要硬凑。
 ${LEARNED_RULES}
 
 ## aliases（本章正文里对人物表里的人用了什么称呼）—— 必答项
@@ -117,6 +133,15 @@ const KNOWLEDGE_ALIAS_SECTION = `
 - 任务会列出「本章出过场、却还没报上任何称呼」的人物，逐个报出本章正文里对他们的称呼：${ALIAS_KINDS}。同一个人可能有几个称呼，都要报。
 - 每条 {"character":"人物表里的名字","alias":"正文里的称呼"}；本章只叫本名的写 {"character":"柳三娘","alias":"无"}。拿不准的写「无」，不要猜。
 - alias 必须是正文里逐字出现的字样、至少两个汉字，不带省略号或破折号，系统会核对，对不上的丢弃。`
+
+/**
+ * 正文有报名字 / 亮身份的字样、而已记下的「得知」里没有一条姓名 / 身份类事实时，补问任务换成只补这一类：
+ * 泛泛地问「谁得知了什么」，模型会把已记下的再报一遍；点名录这一类、给正反例才补得回来。
+ * 尾句看其余类型的「得知」记全了没有：整章全空或随事件丢了时一并问，免得再调一次。
+ */
+const KNOWLEDGE_NAME_TASK_HEAD = `本章正文里有人报名字、亮明身份，可已记下的「得知」里没有一条是关于名字或身份的——这次只补这一类：逐个人物过一遍，谁得知了谁的名字、字号、姓氏、身份或来历，fact 写成「对方名叫裴渡」「账房姓沈」「对方是渡口账房的先生」这样的事实。`
+const KNOWLEDGE_NAME_TASK_EXAMPLES = `正例：顾某自报「字号长风」，柳三娘在旁听见，记 {"character":"柳三娘","fact":"对方字号长风"}。
+反例：报字号的是顾长风，不记「顾长风得知」；只听见有人开口、没听清名字的也不记。`
 
 // ── 进程内调度（同线串行） ────────────────────────────────────────────────────
 
@@ -334,7 +359,18 @@ async function extract(chapter: Chapter, pos: number): Promise<Extracted> {
     chapter.content
   )
   const noLearned = events.every((e) => !e.learned?.length)
-  if (!lostLearned.length && !(noLearned && present.length >= 2)) return { events, aliases }
+  const emptyAll = noLearned && present.length >= 2
+  // 正文有报名字 / 亮身份的字样，而已记下的「得知」里没有一条像姓名 / 身份类事实：真实模型重放同一章，一条低价值所知
+  // 让「全空」不成立、「某得知某姓名」那条却恰好随事件被丢——按字面线索兜住。人物表里没有人出场时记不到谁头上，不问
+  const needNames =
+    present.length > 0 &&
+    NAMING_CUE.test(chapterText(chapter)) &&
+    !events.some((e) => e.learned?.some((l) => NAME_FACT.test(l.fact)))
+  if (!lostLearned.length && !needNames && !emptyAll) return { events, aliases }
+  if (needNames && !lostLearned.length && !emptyAll)
+    console.log(
+      `[archive] 第 ${pos} 章正文有报名字 / 亮身份的字样，而已记下的「得知」里没有姓名 / 身份类的事实，补问一次`
+    )
 
   // 出场的人里有谁一个称呼都没报上：同一次补问顺带问，不为称呼单独多调一次
   const unreported = present.filter((name) => !reported.some((a) => a.name === name))
@@ -342,7 +378,15 @@ async function extract(chapter: Chapter, pos: number): Promise<Extracted> {
   const extra = await callJson<ArchiveJson>({
     slot: 'utility',
     system: askAliases ? `${KNOWLEDGE_SYSTEM}${KNOWLEDGE_ALIAS_SECTION}` : KNOWLEDGE_SYSTEM,
-    user: `${materialOf(sharing, present, chapter, pos)}\n\n列出本章人物表里的人各自得知了什么。${
+    user: `${materialOf(sharing, present, chapter, pos)}\n\n${
+      needNames
+        ? `${KNOWLEDGE_NAME_TASK_HEAD}${
+            lostLearned.length || noLearned
+              ? '整章的「得知」本来就没记全，其余类型的也一并列出。'
+              : '其余类型的「得知」已经记下，不必重复。'
+          }${KNOWLEDGE_NAME_TASK_EXAMPLES}`
+        : '列出本章人物表里的人各自得知了什么。'
+    }${
       askAliases
         ? `这些人物本章出过场、却还没报上任何称呼：${unreported.join('、')}——逐个报出本章正文里对他们的称呼，只叫本名的写「无」。`
         : ''
@@ -372,12 +416,18 @@ async function extract(chapter: Chapter, pos: number): Promise<Extracted> {
     ? parseAliases(extra, chapter.content, roster, pos, resolveName, '补问')
     : []
   aliases.push(...toAliases(extraAliases, sharing))
+  // 补问了姓名 / 身份类却仍没补回：补到别的也算数，但要让人看出这一类还是缺的
+  const stillNoName = needNames && !learned.some((l) => NAME_FACT.test(l.fact))
   if (learned.length || extraAliases.length)
     console.log(
-      `[archive] 第 ${pos} 章补问补到 ${learned.length} 条「得知」${extraAliases.length ? `、${extraAliases.length} 个称呼` : ''}`
+      `[archive] 第 ${pos} 章补问补到 ${learned.length} 条「得知」${extraAliases.length ? `、${extraAliases.length} 个称呼` : ''}${stillNoName ? '，仍没有姓名 / 身份类的' : ''}`
     )
   else if (noLearned)
     console.log(`[archive] 第 ${pos} 章补问后已知清单仍为 0 条（出场人物：${present.join('、')}）`)
+  else if (needNames)
+    console.log(
+      `[archive] 第 ${pos} 章补问后仍没有姓名 / 身份类的「得知」（出场人物：${present.join('、')}）`
+    )
   else
     console.log(
       `[archive] 第 ${pos} 章补问后没补回随事件丢失的「得知」（出场人物：${present.join('、')}）`
