@@ -417,6 +417,37 @@ export interface KnowledgeItem {
   createdAt: number
 }
 
+// ── 文风画像（长期记忆阶段三）：每本书一份，系统整理的参考材料，以正文为准 ──
+
+/** 文风的确定性统计（纯代码算，不调模型）：口径见 src/main/director/styleProfile.ts */
+export interface StyleStats {
+  /** 参与统计的章数与总字数（字 = 字母 / 数字 / 汉字，不含标点与空白） */
+  chapters: number
+  chars: number
+  /** 平均句长（字 / 句） */
+  avgSentence: number
+  /** 短句（10 字以内）占比，0-1 */
+  shortRatio: number
+  /** 对白（引号内的字）占比，0-1 */
+  dialogueRatio: number
+  /** 段均字数 */
+  avgParagraph: number
+  /** 叙述人称（按旁白里的代词统计） */
+  person: 'first' | 'third' | 'mixed' | 'unknown'
+  personCounts: { first: number; third: number }
+  /** 高频词（不含人物名与停用词），count 为全书次数、 density 为每万字次数 */
+  topWords: Array<{ word: string; count: number; density: number }>
+}
+
+export interface StyleProfile {
+  version: 1
+  /** 刷新时间 */
+  at: number
+  stats: StyleStats
+  /** 模型提炼的要点（3-6 条，各带正文原句、服务端核对过） */
+  points: Array<{ text: string; evidence: string }>
+}
+
 export interface ChatMessageRow {
   id: string
   bookId: string

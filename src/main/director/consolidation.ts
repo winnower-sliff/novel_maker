@@ -1,9 +1,10 @@
-import type { AgentReport, Book, Chapter } from '../../shared/types.js'
+import type { AgentReport, Book, Chapter, StyleProfile } from '../../shared/types.js'
 import { type EvidenceVerdict, evidenceInText } from '../agent/evidence.js'
 import * as store from '../store.js'
 import { callJson } from './callJson.js'
 import { summaryProofreadSettled } from './consolidate.js'
 import { type RecapRebuild, rebuildRunningRecap } from './storyRecap.js'
+import { refreshStyleProfile, statsLine } from './styleProfile.js'
 
 /**
  * 巩固任务（长期记忆阶段三）：每 8 章自动排的全书审计，在原审计之外多做几件事——
@@ -83,6 +84,8 @@ export interface ConsolidationOutcome {
   newCards: Array<{ id: string; title: string }>
   /** 前情梗概整份重建的结果；没做（失败 / 取消）时为 undefined */
   recap?: RecapRebuild
+  /** 刷新后的文风画像；没做（失败 / 取消 / 书还没正文）时为 undefined */
+  style?: StyleProfile
   /** 写进审计报告的发现（系统整理，以正文为准） */
   findings: AgentReport['findings']
   /** 总评后面追加的一段「【巩固】…」；什么都没做成也没失败时为空串 */
@@ -180,6 +183,10 @@ export async function consolidateAfterAudit(
     if (r.ok) outcome.recap = r
     else outcome.failures.push(`重建前情梗概没做成（${r.reason}），保留原有的`)
   })
+  await step('刷新文风画像', async () => {
+    const profile = await refreshStyleProfile(book, lineId, opts.signal)
+    if (profile) outcome.style = profile
+  })
   if (aborted()) outcome.failures.push('任务已取消，后面的巩固步骤没有做')
   outcome.findings.push(...findingsOf(outcome))
   outcome.summary = summaryOf(outcome)
@@ -195,7 +202,10 @@ function summaryOf(o: ConsolidationOutcome): string {
         ? ''
         : '台账与近期正文没有对不上的地方',
     o.newCards.length ? `按正文提炼了 ${o.newCards.length} 张新设定卡（未钉选、以正文为准）` : '',
-    o.recap ? `前情梗概已按校对后的纪要与事件时间线整份重建（${o.recap.chars} 字）` : ''
+    o.recap ? `前情梗概已按校对后的纪要与事件时间线整份重建（${o.recap.chars} 字）` : '',
+    o.style
+      ? `文风画像已刷新（平均句长 ${o.style.stats.avgSentence} 字、对白 ${Math.round(o.style.stats.dialogueRatio * 100)}%）`
+      : ''
   ].filter(Boolean)
   if (!parts.length && !o.failures.length) return ''
   return `【巩固】${parts.join('；') || '这一步没有产出'}${
@@ -238,6 +248,15 @@ function findingsOf(outcome: ConsolidationOutcome): AgentReport['findings'] {
       comment: outcome.recap.changed
         ? `已按校对后的纪要与事件时间线整份重建：${outcome.recap.chars} 字，覆盖到第 ${outcome.recap.covers} 章（系统整理，以正文为准）。`
         : `按校对后的纪要与事件时间线重建了一遍，与原有梗概一致，没有改动。`
+    })
+  if (outcome.style)
+    findings.push({
+      dimension: '文风画像',
+      level: 'good',
+      quote: '',
+      comment: `已按 ${outcome.style.stats.chapters} 章正文刷新（系统整理，供写手与审读参照，不覆盖你的文风设置）：${statsLine(
+        outcome.style.stats
+      )}${outcome.style.points.length ? `；要点 ${outcome.style.points.length} 条` : ''}`
     })
   if (outcome.failures.length)
     findings.push({

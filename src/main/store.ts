@@ -22,7 +22,8 @@ import type {
   MemoryKind,
   SampleInfo,
   StoryEvent,
-  StoryLine
+  StoryLine,
+  StyleProfile
 } from '../shared/types.js'
 import { getDb, snapshotDb } from './db.js'
 import { parseSampleSections } from './sampleParse.js'
@@ -311,6 +312,27 @@ export function updateBook(id: string, patch: BookPatch): Book | null {
     .prepare(`UPDATE books SET ${set.join(', ')} WHERE id = ?`)
     .run(...vals)
   return getBook(id)
+}
+
+/** 本书的文风画像（阶段三）；没有（还没正文 / 还没巩固过）或存坏了返回 null */
+export function getStyleProfile(bookId: string): StyleProfile | null {
+  const r = getDb().prepare('SELECT style_profile FROM books WHERE id = ?').get(bookId) as
+    | { style_profile?: string }
+    | undefined
+  if (!r?.style_profile) return null
+  try {
+    const p = JSON.parse(r.style_profile) as StyleProfile
+    return p && p.version === 1 && p.stats ? p : null
+  } catch {
+    console.warn(`[store] 书 ${bookId.slice(0, 8)} 的文风画像存坏了，当作没有`)
+    return null
+  }
+}
+
+export function saveStyleProfile(bookId: string, profile: StyleProfile): void {
+  getDb()
+    .prepare('UPDATE books SET style_profile = ? WHERE id = ?')
+    .run(JSON.stringify(profile), bookId)
 }
 
 /** 删书（D4：真删除仅此与删线；删除前自动快照当日库） */

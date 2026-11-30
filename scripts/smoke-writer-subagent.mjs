@@ -107,6 +107,13 @@ const SIDE = [
       relations: '林岸与老周互相利用。',
       timePlace: '退潮夜，外海。'
     })
+  ],
+  // 巩固时刷新文风画像（阶段三）：原句出自 PARAS（系统核对原句确在近几章节选里才留这条）
+  [
+    '你是文风画像师',
+    JSON.stringify({
+      points: [{ text: '冷硬克制，情绪藏在动作里。', evidence: '他没抬头，只把下巴朝海面一扬' }]
+    })
   ]
 ]
 const queues = { main: [], writer: [] }

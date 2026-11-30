@@ -139,6 +139,9 @@ const llm = createServer((req, res) => {
         relations: '林岸与老船工',
         timePlace: '货船。'
       })
+    } else if (system.includes('你是文风画像师')) {
+      // 巩固时刷新文风画像（阶段三）：这套不跑审计，回空要点、别吃队列
+      text = JSON.stringify({ points: [] })
     } else if (user.includes('BADJSON-PROBE')) {
       // 第一次回一段不是 JSON 的话，第二次才给合法 JSON
       if (badJsonPending) text = '{"ok":true}'
