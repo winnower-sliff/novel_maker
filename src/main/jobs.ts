@@ -10,6 +10,7 @@ import {
 } from './broadcast.js'
 import { noteRevisedForArchive, scheduleEventExtraction } from './director/archive.js'
 import { isQuotaError } from './director/callJson.js'
+import { scheduleSummaryProofread } from './director/consolidate.js'
 import {
   applyRevisePlan,
   genAudit,
@@ -381,9 +382,10 @@ async function runAgentChapterJob(
       })
       const b2 = getBook(job.bookId)
       if (b2) {
-        // 前情梗概后台合并 + 事件时间线后台抽取（都 fire-and-forget：失败只记日志，绝不让写章任务受影响）
+        // 前情梗概后台合并 + 事件时间线后台抽取 + 纪要后台校对（都 fire-and-forget：失败只记日志，绝不让写章任务受影响）
         scheduleStoryRecap(job.lineId)
         scheduleEventExtraction(job.lineId)
+        scheduleSummaryProofread(job.lineId)
         const n = effectiveChapters(job.lineId).length
         if (n > 0 && n % 8 === 0) maybeQueueAudit(job.bookId, job.lineId)
       }

@@ -2,7 +2,7 @@
  * M3 联调 LLM stub（独立进程，端口 3923）：队列 = 开书引导 4 轮 + 写作循环 5 步。
  * 用法：node scripts/smoke-m3-stub.mjs
  * 每收到一次 /v1/chat/completions 弹出下一个预设；队列空了回空 JSON。
- * 后台记忆调用（前情梗概合并 / 改稿后重写章纪要 / 章后抽事件时间线）与主链路并发到达，走旁路应答、不吃队列（见 SIDE_ROUTES）。
+ * 后台记忆调用（前情梗概合并 / 改稿后重写章纪要 / 章后抽事件时间线 / 纪要对照原文校对）与主链路并发到达，走旁路应答、不吃队列（见 SIDE_ROUTES）。
  * 子智能体（写作子智能体 / 只读调查员）按 system 身份行路由到各自的队列，不吃主队列（见 SUB_QUEUES）。
  */
 import { appendFileSync } from 'node:fs'
@@ -528,7 +528,7 @@ let served = 0
 const failTimes = (process.env.STUB_FAIL_TIMES ?? '').split(',').filter(Boolean).map(Number)
 // 旁路：后台记忆调用（章后合并前情梗概 / 改稿后重写章纪要 / 章后抽事件时间线）与 agent 主链路并发到达，
 // 不能吃队列——按系统提示首行的身份直接应答，不占队列、不计调用序号。
-// 身份行定义在 src/main/director/storyRecap.ts 与 src/main/director/archive.ts，改了要同步这里。
+// 身份行定义在 src/main/director/storyRecap.ts、src/main/director/archive.ts 与 src/main/director/consolidate.ts，改了要同步这里。
 const SIDE_ROUTES = [
   {
     mark: '你是前情梗概维护员',
@@ -566,6 +566,11 @@ const SIDE_ROUTES = [
     // 已知清单补问（整章没抽到「得知」时追加的一次后台调用）：这套只验主链路，回空即可
     mark: '你是人物所知记录员',
     text: JSON.stringify({ learned: [] })
+  },
+  {
+    // 纪要对照原文校对（阶段三，入书后与取写作上下文后的后台调用）：这套只验主链路，纪要不动
+    mark: '你是章纪要校对员',
+    text: JSON.stringify({ fixes: [] })
   }
 ]
 /** 请求的 system 提示（没有或解析失败回空串） */

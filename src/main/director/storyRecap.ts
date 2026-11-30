@@ -2,6 +2,7 @@ import type { Chapter, MemoryBlock } from '../../shared/types.js'
 import { dbEpoch } from '../db.js'
 import * as store from '../store.js'
 import { callJson } from './callJson.js'
+import { onSummaryCorrected, scheduleSummaryProofread } from './consolidate.js'
 
 /**
  * 前情梗概（长期记忆·合并式）：每条线一行 `running` 梗概，新章入书后把新章纪要并进去、原地更新，
@@ -10,6 +11,8 @@ import { callJson } from './callJson.js'
  * - 同一条线同一时刻只跑一个合并循环；循环每一步重读库，合并期间新入书的章下一步自然带上。
  * - 旧的逐章压缩块（kind=legacy）不再新增，只在首次构建时当参考材料。
  * - 「第 N 章」一律指本线有效章序列里的位置；梗概覆盖到哪用章节 id 定位（分叉线里章序号从 1 重排，不能用序号当锚）。
+ * - 纪要被系统对照原文更正过（阶段三，consolidate.ts）：已并进梗概的章按新纪要更正，不重写纪要——它刚改好；
+ *   巩固任务时还能整份重建（rebuildRunningRecap：全部纪要 + 事件时间线 → 新梗概，不合格保留旧的）。
  */
 
 /** 一批最多并多少章的纪要（补建长书时分批，免得一次喂太多压不好） */
@@ -57,8 +60,10 @@ interface RecapWork {
   reference: string
   /** 本次要并入的新章 */
   fresh: ChapterAt[]
-  /** 已并入过、但正文改了，要按新纪要更正梗概的章 */
+  /** 已并入过、但正文改了，要按新纪要更正梗概的章（纪要要先按新正文重写） */
   revised: ChapterAt[]
+  /** 已并入过、纪要被系统对照原文更正的章：按新纪要更正梗概，不重写纪要 */
+  corrected: ChapterAt[]
   /** 这批章里正文改过、纪要要先按新正文重写的 */
   resummarize: ChapterAt[]
   chapters: ChapterAt[]
@@ -105,6 +110,8 @@ function renderRecap(raw: unknown): string | null {
 const active = new Set<string>()
 const inflight = new Map<string, Promise<void>>()
 const pendingRevisions = new Map<string, Set<string>>()
+/** 纪要被系统对照原文更正的章（consolidate.ts 经 onSummaryCorrected 登记）：已并进梗概的要按新纪要更正 */
+const pendingCorrections = new Map<string, Set<string>>()
 const failedAt = new Map<string, number>()
 /** 每条线被安排整份重建的次数：合并拿开算时的数对照，对不上说明这步并的是改稿前的旧材料，不写回 */
 const rebuilds = new Map<string, number>()
@@ -131,27 +138,46 @@ export function noteRevisedChapter(chapterId: string): void {
   set.add(chapterId)
   pendingRevisions.set(chapter.lineId, set)
   scheduleStoryRecap(chapter.lineId)
-  invalidateInherited(chapter)
+  invalidateInherited(chapter, true)
 }
 
 /**
- * 改到子线也继承的章（在它的分叉点之前）：那些线的前情梗概里还是改稿前的旧情节——删掉，
- * 下次进入那条线时由补建机制重建，不为没人看的线白烧模型。
- * 同时把这一章记进那些线的待重并清单：它们若在本线重写纪要之前就重建，会自己按新正文重写，不并进旧纪要。
+ * 纪要被系统对照原文更正后调用（consolidate.ts 登记）：已并进梗概的章按新纪要更正，不重写纪要——它刚改好；
+ * 还没并进去的章下一步合并自然用新纪要。子线也继承的章，那些线的梗概里是更正前的旧说法，同样安排重建。
  */
-function invalidateInherited(chapter: Chapter): void {
+export function noteSummaryCorrected(chapterId: string): void {
+  const chapter = store.getChapter(chapterId)
+  if (!chapter) return
+  const set = pendingCorrections.get(chapter.lineId) ?? new Set<string>()
+  set.add(chapterId)
+  pendingCorrections.set(chapter.lineId, set)
+  scheduleStoryRecap(chapter.lineId)
+  invalidateInherited(chapter, false)
+}
+
+/**
+ * 改到（或更正了）子线也继承的章（在它的分叉点之前）：那些线的前情梗概里还是旧情节 / 旧说法——删掉，
+ * 下次进入那条线时由补建机制重建，不为没人看的线白烧模型。
+ * resummarize（正文改了）：同时把这一章记进那些线的待重并清单——它们若在本线重写纪要之前就重建，会自己按新正文重写，不并进旧纪要；
+ * 只是纪要更正时不记：那些线重建时直接用现成的新纪要。
+ */
+function invalidateInherited(chapter: Chapter, resummarize: boolean): void {
   const line = store.getLine(chapter.lineId)
   if (!line) return
   for (const other of store.listLines(line.bookId)) {
     if (other.id === chapter.lineId) continue
     if (!store.effectiveChapters(other.id).some((c) => c.id === chapter.id)) continue
-    const set = pendingRevisions.get(other.id) ?? new Set<string>()
-    set.add(chapter.id)
-    pendingRevisions.set(other.id, set)
+    if (resummarize) {
+      const set = pendingRevisions.get(other.id) ?? new Set<string>()
+      set.add(chapter.id)
+      pendingRevisions.set(other.id, set)
+    }
     rebuilds.set(other.id, (rebuilds.get(other.id) ?? 0) + 1)
     store.deleteRunningMemory(other.id)
   }
 }
+
+onSummaryCorrected(noteSummaryCorrected)
 
 /** 等在跑的合并全部结束（冒烟与收尾用） */
 export function storyRecapSettled(): Promise<void> {
@@ -205,12 +231,21 @@ function takeWork(lineId: string): RecapWork | null {
         pending.delete(id)
     }
   const isPending = (c: ChapterAt): boolean => Boolean(pending?.has(c.id))
+  const corrections = pendingCorrections.get(lineId)
+  // 登记项里的章已经不在了的顺手清掉
+  if (corrections)
+    for (const id of corrections) if (!chapters.some((c) => c.id === id)) corrections.delete(id)
+  const isCorrected = (c: ChapterAt): boolean => Boolean(corrections?.has(c.id))
 
   const fresh = chapters.slice(anchorPos + 1, anchorPos + 1 + BATCH_CHAPTERS)
   // 已并入过 = 位置不晚于锚点章（anchorPos 是 0 起、pos 是 1 起）：最新一章被改稿是最常见的情形，不能漏
   const revised = trusted ? chapters.filter((c) => c.pos <= anchorPos + 1 && isPending(c)) : []
   const resummarize = fresh.filter(isPending)
-  if (!fresh.length && !revised.length) return null
+  // 纪要被更正的章：已并进梗概的要让模型按新纪要更正；还没并的（在这批新章里）合并时自然用新纪要
+  const corrected = trusted
+    ? chapters.filter((c) => c.pos <= anchorPos + 1 && isCorrected(c) && !isPending(c))
+    : []
+  if (!fresh.length && !revised.length && !corrected.length) return null
   // 没有旧梗概可依托时，这批章至少得有一条纪要可并，否则没有材料
   if (!trusted && !fresh.some((c) => c.summary.trim() || isPending(c))) return null
 
@@ -237,6 +272,7 @@ function takeWork(lineId: string): RecapWork | null {
     reference,
     fresh,
     revised,
+    corrected,
     resummarize,
     chapters,
     covers
@@ -261,6 +297,9 @@ async function runStep(work: RecapWork, epoch: number): Promise<void> {
   })
   const pending = pendingRevisions.get(work.lineId)
   for (const c of [...work.revised, ...work.resummarize]) pending?.delete(c.id)
+  // 这一步并入 / 更正到的章，纪要的新版本已经在梗概里了；更靠后批次里的登记留着下一步用
+  const corrections = pendingCorrections.get(work.lineId)
+  for (const c of [...work.corrected, ...work.fresh]) corrections?.delete(c.id)
   console.log(
     `[recap] 前情梗概已更新：覆盖到第 ${work.covers.pos} 章，${textLen(content)} 字（line=${work.lineId.slice(0, 8)}）`
   )
@@ -296,6 +335,8 @@ ${clip(current.content, 12000)}
     if (latest.content !== current.content) continue
     store.updateChapterSummary(at.id, summary)
     at.summary = summary
+    // 新纪要也是模型顺手写的：交给后台对照原文校对（consolidate.ts），过了核对的说法才并进梗概的更正
+    scheduleSummaryProofread(at.lineId)
     return
   }
 }
@@ -329,6 +370,13 @@ function mergeCall(work: RecapWork): {
   if (work.revised.length) {
     parts.push(
       `〔已改稿的章〕以下章的正文已被作者改过，以这里的新纪要为准；梗概里涉及本章的说法要按新纪要更正，被推翻的旧说法删掉：\n${work.revised
+        .map((c) => `第${c.pos}章《${c.title}》：${clip(c.summary.trim(), SUMMARY_LIMIT)}`)
+        .join('\n')}`
+    )
+  }
+  if (work.corrected.length) {
+    parts.push(
+      `〔纪要已更正的章〕以下章的纪要经系统对照原文更正过（原纪要里有正文没有的名字 / 数字 / 说法），以这里的新纪要为准；梗概里涉及本章的说法照新纪要改过来：\n${work.corrected
         .map((c) => `第${c.pos}章《${c.title}》：${clip(c.summary.trim(), SUMMARY_LIMIT)}`)
         .join('\n')}`
     )

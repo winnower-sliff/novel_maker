@@ -1107,6 +1107,52 @@ export function unarchivedChapters(chapters: Chapter[]): Chapter[] {
   return chapters.filter((c) => marks.get(c.id) !== contentHash(c.content))
 }
 
+/** 还没校对过、或纪要改过的章（纪要指纹对不上）：后台的纪要校对就补这些 */
+export function unproofreadChapters(chapters: Chapter[]): Chapter[] {
+  if (!chapters.length) return []
+  const marks = new Map(
+    (
+      getDb().prepare('SELECT chapter_id, summary_hash FROM archive_marks').all() as {
+        chapter_id: string
+        summary_hash: string
+      }[]
+    ).map((r) => [r.chapter_id, r.summary_hash])
+  )
+  return chapters.filter((c) => marks.get(c.id) !== contentHash(c.summary))
+}
+
+/**
+ * 记下「这一章的纪要已对照原文校对过」。改写过时把改写前的纪要留痕在 summary_prev（没改写就不动它）；
+ * 还没有抽取记录的章顺带建行，正文指纹留空 = 还没抽事件，unarchivedChapters 照旧认得出。
+ */
+export function markSummaryProofread(chapterId: string, summaryHash: string, previous = ''): void {
+  getDb()
+    .prepare(
+      `INSERT INTO archive_marks (chapter_id, content_hash, at, summary_hash, summary_prev) VALUES (?, '', 0, ?, ?)
+       ON CONFLICT(chapter_id) DO UPDATE SET summary_hash = excluded.summary_hash,
+         summary_prev = CASE WHEN excluded.summary_prev != '' THEN excluded.summary_prev ELSE archive_marks.summary_prev END`
+    )
+    .run(chapterId, summaryHash, previous)
+}
+
+/** 纪要对照原文改写：只改 summary、正文不动，同一事务里记下校对指纹与旧纪要 */
+export function applySummaryProofread(chapterId: string, summary: string, previous: string): void {
+  const db = getDb()
+  db.exec('BEGIN')
+  try {
+    db.prepare('UPDATE chapters SET summary = ?, updated_at = ? WHERE id = ?').run(
+      summary,
+      Date.now(),
+      chapterId
+    )
+    markSummaryProofread(chapterId, contentHash(summary), previous)
+    db.exec('COMMIT')
+  } catch (err) {
+    db.exec('ROLLBACK')
+    throw err
+  }
+}
+
 /** 这些人物的已知清单（按入书先后 = 故事顺序；每人至多 KNOWLEDGE_CAP 条） */
 export function listKnowledge(characterIds: string[]): Map<string, KnowledgeItem[]> {
   const out = new Map<string, KnowledgeItem[]>()
