@@ -139,6 +139,11 @@ export interface LoopOpts {
     chapter: { id: string; title: string; wordCount: number; orderNo: number; content: string },
     extra: { summary: string; quickActions: Array<{ label: string; instruction: string }> }
   ) => void
+  /**
+   * 改稿成功后回调（jobs.ts 注入：同一任务里多次改稿只在任务结束时各刷新一次，去抖）。
+   * 不传时改完立即刷新（纪要重写 / 梗概合并 / 事件重抽）
+   */
+  onChapterRevised?: (chapterId: string) => void
   /** 意图动作（free 模式对话驱动；jobs.ts 注入避免循环依赖） */
   actions?: {
     startChapter?: (directionHint?: string) => string
@@ -1207,15 +1212,20 @@ ${rows}
         })
         /** 局部替换 / 改稿方案落到章上：自检只报告不入闸（字数类指令天然会偏离目标字数）；替换前旧版留底 */
         const reviseReason = `${mode === 'free' ? '聊天' : '写章任务'}改稿（任务 ${jobId}）`
+        /** 改稿后的后台刷新：纪要重写 + 梗概合并、事件时间线重抽（fire-and-forget，失败只记日志）；jobs 层注入了去抖就交给它 */
+        const noteRevised = (): void => {
+          if (opts.onChapterRevised) opts.onChapterRevised(chapterId)
+          else {
+            noteRevisedChapter(chapterId)
+            noteRevisedForArchive(chapterId)
+          }
+        }
         const apply = (applied: ReviseApplied): ToolResult => {
           const clean = stripHtmlComments(applied.next)
           const report = lintChapter(clean, { bannedWords: b.negativeWords })
           throwIfAborted()
           store.replaceChapterContent(chapterId, clean, reviseReason)
-          // 后台按新正文重写该章纪要，并把前情梗概里涉及本章的说法更正（fire-and-forget，失败只记日志）
-          noteRevisedChapter(chapterId)
-          // 事件时间线与人物所知同样按新正文重抽（fire-and-forget）
-          noteRevisedForArchive(chapterId)
+          noteRevised()
           const missed = applied.total - applied.applied
           return {
             ok: true,
@@ -1285,8 +1295,7 @@ ${rows}
           const clean = stripHtmlComments(outcome.content)
           throwIfAborted()
           store.replaceChapterContent(chapterId, clean, reviseReason)
-          noteRevisedChapter(chapterId)
-          noteRevisedForArchive(chapterId)
+          noteRevised()
           return {
             ok: true,
             summary: `重写《${chapter.title}》`,

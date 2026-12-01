@@ -108,6 +108,11 @@ const llm = createServer((req, res) => {
     } else {
       item = queues.main.length ? queues.main.shift() : '{}'
     }
+    if (item.status) {
+      res.writeHead(item.status, { 'content-type': 'application/json' })
+      res.end(item.body)
+      return
+    }
     const toolCalls = item.toolCalls ?? item.calls
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' })
     const send = (delta, finish) =>
@@ -163,12 +168,13 @@ async function invoke(channel, ...args) {
   return body.result
 }
 
-async function waitJob(jobId, label, timeoutMs = 60_000) {
+async function waitJob(jobId, label, timeoutMs = 60_000, expect = 'done') {
   const t0 = Date.now()
   for (;;) {
     const job = await invoke('job:get', jobId)
     if (job && ['done', 'failed', 'cancelled'].includes(job.state)) {
-      if (job.state !== 'done') throw new Error(`${label} 失败: ${job.state} ${job.error ?? ''}`)
+      if (job.state !== expect)
+        throw new Error(`${label} 终态 ${job.state}（应为 ${expect}）: ${job.error ?? ''}`)
       return job
     }
     if (Date.now() - t0 > timeoutMs) throw new Error(`${label} 超时`)
@@ -653,7 +659,91 @@ try {
   )
   await invoke('book:update', book.id, { negativeWords: [] })
 
-  // ── ⑧ 真承诺被追问一次后，模型回「没有承诺 / 上一条是问句」→ 不追第二次 ──
+  // ── ⑨ 同一任务里多次改稿：只在任务结束时各重抽一次（去抖） ──
+  await settleBackground(() => stub.archiveCalls + stub.summaryCalls)
+  const archiveBefore = stub.archiveCalls
+  const summaryBefore = stub.summaryCalls
+  const EDITS = [
+    { find: '黑滩涂', replace: '黑色滩涂' },
+    { find: '踩着礁石', replace: '踩上礁石' },
+    { find: '涨潮前能走', replace: '涨潮之前能走' }
+  ]
+  from = seen.length
+  push(
+    'main',
+    call('read_chapter', { chapterId: ch1.id }),
+    ...EDITS.map((e) =>
+      call('revise_chapter', { chapterId: ch1.id, instruction: '再顺一顺', edits: [e] })
+    ),
+    call('finish', { message: '三处都改好了。' })
+  )
+  job = await waitJob(
+    (await invoke('job:startChat', book.id, '把第 1 章再改三处：滩涂、礁石、涨潮')).id,
+    '同任务多次改稿'
+  )
+  let after3 = await invoke('chapter:get', ch1.id)
+  ok(
+    after3.content ===
+      EDITED_2.replace('黑滩涂', '黑色滩涂')
+        .replace('踩着礁石', '踩上礁石')
+        .replace('涨潮前能走', '涨潮之前能走'),
+    '同一任务里三次改稿都生效'
+  )
+  await settleBackground(() => stub.archiveCalls + stub.summaryCalls)
+  ok(
+    stub.archiveCalls - archiveBefore === 1,
+    `三次改稿只整章重抽一次（档案抽取 ${stub.archiveCalls - archiveBefore} 次）`
+  )
+  ok(
+    stub.summaryCalls - summaryBefore === 1,
+    `三次改稿只重写一次纪要（纪要重写 ${stub.summaryCalls - summaryBefore} 次）`
+  )
+  versions = await invoke('chapter:listVersions', ch1.id)
+  ok(
+    versions
+      .slice(0, 3)
+      .map((v) => v.content)
+      .join('␟') ===
+      [
+        EDITED_2.replace('黑滩涂', '黑色滩涂').replace('踩着礁石', '踩上礁石'),
+        EDITED_2.replace('黑滩涂', '黑色滩涂'),
+        EDITED_2
+      ].join('␟'),
+    '三次改稿各留一版底'
+  )
+  // 任务失败也要刷新：改过一次之后模型调用 400 → 任务 failed → 这一章照样重抽 / 重写一次
+  await settleBackground(() => stub.archiveCalls + stub.summaryCalls)
+  const archiveBefore2 = stub.archiveCalls
+  const summaryBefore2 = stub.summaryCalls
+  from = seen.length
+  push(
+    'main',
+    call('revise_chapter', {
+      chapterId: ch1.id,
+      instruction: '改一处',
+      edits: [{ find: '踩上礁石', replace: '踩着礁石' }]
+    }),
+    // 400 要回两次：llmOpenai 遇到 400 会去掉 stream_options 再试一次
+    { status: 400, body: JSON.stringify({ error: { message: 'bad request' } }) },
+    { status: 400, body: JSON.stringify({ error: { message: 'bad request' } }) }
+  )
+  const failing = await invoke('job:startChat', book.id, '把第 1 章的礁石那句改回去')
+  await waitJob(failing.id, '改稿后模型调用失败', 60_000, 'failed')
+  ok(
+    (await invoke('job:get', failing.id)).state === 'failed',
+    '模型调用 400：任务 failed（不重试）'
+  )
+  after3 = await invoke('chapter:get', ch1.id)
+  ok(after3.content.includes('踩着礁石'), '失败前已生效的改稿留在章里')
+  await settleBackground(() => stub.archiveCalls + stub.summaryCalls)
+  ok(
+    stub.archiveCalls - archiveBefore2 === 1 && stub.summaryCalls - summaryBefore2 === 1,
+    `任务失败也刷新一次改过的章（档案 ${stub.archiveCalls - archiveBefore2} 次、纪要 ${stub.summaryCalls - summaryBefore2} 次）`
+  )
+
+  const EDITED_3 = EDITED_2.replace('黑滩涂', '黑色滩涂').replace('涨潮前能走', '涨潮之前能走')
+
+  // ── ⑩ 真承诺被追问一次后，模型回「没有承诺 / 上一条是问句」→ 不追第二次 ──
   from = seen.length
   push(
     'main',
@@ -681,7 +771,7 @@ try {
     job.payload.answer === '我没有承诺要执行任何操作，上一条其实是问句：你想让我改开头吗？',
     '抗议回复原样收尾'
   )
-  ok((await invoke('chapter:get', ch1.id)).content === EDITED_2, '抗议后正文不动')
+  ok((await invoke('chapter:get', ch1.id)).content === EDITED_3, '抗议后正文不动')
 
   // ── ⑧ 纯函数：线上实锤的几种回复 ──
   const { authorAskedRevision, promiseToAct, isPromiseProtest } = await import(
