@@ -622,14 +622,20 @@ async function runDiagnoseJob(job: Job, signal: AbortSignal): Promise<Job | null
 
 // ── 自由对话（M5 智能体页：跟导演聊剧情/问问题/出主意；进串行队列不抢写作） ──
 
-export function startChat(bookId: string, text: string): Job {
+export function startChat(bookId: string, text: string, readOnly = false): Job {
   const book = getBook(bookId)
   if (!book) throw new Error('书不存在')
   const line = activeLine(book)
   if (!line) throw new Error('书没有激活线')
   const t = text.trim()
   if (!t) throw new Error('消息不能为空')
-  const job = insertJob({ bookId, lineId: line.id, kind: 'chat', payload: { question: t } })
+  // 模式随消息：记进任务 payload，之后开关怎么切都不影响这个任务
+  const job = insertJob({
+    bookId,
+    lineId: line.id,
+    kind: 'chat',
+    payload: { question: t, readOnly: readOnly || undefined }
+  })
   userMsg(bookId, t, job.id, 'chat')
   return enqueue(job, runChatJob)
 }
@@ -663,6 +669,7 @@ async function runChatJob(job: Job, signal: AbortSignal): Promise<Job | null> {
       task: question + planBlock,
       history,
       mode: 'free',
+      readOnly: job.payload.readOnly === true,
       onChapterRevised: revisions.onChapterRevised,
       tools: [...toolDefs(), ...interceptorDefs('free')],
       signal,

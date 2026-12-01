@@ -575,6 +575,8 @@ export interface JobPayload {
   reviewChapterId?: string
   /** diagnose 启动参数 */
   question?: string
+  /** 只读任务（作者开着「只读」发的聊天）：导演只能查与说，写工具与意图工具一律拦下 */
+  readOnly?: boolean
   /** chat 任务的完整回复 */
   answer?: string
   /** review/audit/diagnose 产物（结构化报告） */

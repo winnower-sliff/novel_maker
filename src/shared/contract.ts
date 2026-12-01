@@ -265,7 +265,11 @@ export const invokeContract = {
   'job:startReview': { args: z.tuple([z.string()]), ret: ret<Job>() },
   'job:startAudit': { args: z.tuple([z.string()]), ret: ret<Job>() },
   'job:startDiagnose': { args: z.tuple([z.string(), z.string()]), ret: ret<Job>() },
-  'job:startChat': { args: z.tuple([z.string(), z.string()]), ret: ret<Job>() },
+  // 第三参 = 作者发这句话时开着「只读」：模式随消息走，任务按开始时的模式跑完（运行中不响应开关变化）
+  'job:startChat': {
+    args: z.tuple([z.string(), z.string(), z.boolean().optional()]),
+    ret: ret<Job>()
+  },
   'job:retry': { args: z.tuple([z.string()]), ret: ret<Job>() },
   'job:cancel': { args: z.tuple([z.string()]), ret: ret<Job>() },
   'job:get': { args: z.tuple([z.string()]), ret: ret<Job | null>() },

@@ -39,7 +39,7 @@ export const jobHandlers: Domain = {
     startRevise(chapterId, instruction, segment),
   'job:startReview': (_ctx, [chapterId]) => startReview(chapterId),
   'job:startAudit': (_ctx, [bookId]) => startAudit(bookId),
-  'job:startChat': (_ctx, [bookId, text]) => startChat(bookId, text),
+  'job:startChat': (_ctx, [bookId, text, readOnly]) => startChat(bookId, text, readOnly),
   'job:startDiagnose': (_ctx, [bookId, question]) => startDiagnose(bookId, question),
   'job:retry': (_ctx, [jobId]) => retryJob(jobId),
   'job:cancel': (_ctx, [jobId]) => cancelJob(jobId),

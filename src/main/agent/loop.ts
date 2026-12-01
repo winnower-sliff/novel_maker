@@ -98,6 +98,11 @@ export interface LoopOpts {
   tools: ToolDef[]
   /** 场景：写章（有 commit 链）或自由（无 commit） */
   mode: 'chapter' | 'free'
+  /**
+   * 只读任务（作者开着「只读」发的聊天）：写工具与意图工具一律拦下，只查与说。
+   * 写章任务不受影响——只读只对 free 模式生效
+   */
+  readOnly?: boolean
   maxTurns?: number
   /** 覆盖系统提示（子智能体用自己的提示；默认导演人格 agentSystem） */
   system?: string
@@ -423,7 +428,12 @@ function memoryBrief(lineId: string): string {
 }
 
 /** agent 系统提示（每轮重建，红线/正负词/文风/记忆简报随库内最新值注入） */
-function agentSystem(book: Book, lineId: string, mode: 'chapter' | 'free'): string {
+function agentSystem(
+  book: Book,
+  lineId: string,
+  mode: 'chapter' | 'free',
+  readOnly = false
+): string {
   const chapterDiscipline =
     mode === 'chapter'
       ? `
@@ -444,6 +454,14 @@ function agentSystem(book: Book, lineId: string, mode: 'chapter' | 'free'): stri
 - 作者要在已有章上改稿→revise_chapter：局部修改先 read_chapter 读原文，把要改处直接给 edits（原文→改后）；作者明确要求推倒重写才传 brief，由写作子智能体整章重写。维护设定/人物/伏笔/红线/正负词→对应工具。
 - 作者要写新章→直接调 propose_chapter（可带方向提示）排进写章队列，并告诉作者「已开章」；界面上没有「写下一章」按钮，不要让作者去找。
 - 承诺即执行：凡对作者说「这就改/马上改/现在就动手」，必须在同一轮调用对应工具完成，只说不做是违规；改不动就明说原因，不许空头承诺。反过来，别把问句、建议或等作者拍板的报告说成承诺——要作者拿主意的就直接问，不要先说「我就改」再等回复。`
+  // 只读是作者显式打开的（2026-12-01 事故后加的开关）：上面「偏好必须落库」「承诺即执行」两条这一轮都不适用，得明说
+  const readonlyBlock =
+    readOnly && mode === 'free'
+      ? `
+
+## 只读模式（作者此刻开着「只读」）
+现在不能改动任何内容：save_* / patch_* / delete_* / 线操作 / revise_chapter / propose_chapter / request_review / request_audit 调了也会被系统拦下（作者会看到「已拦截」卡）。只查、只说——给分析、建议和示例文字，不要说「这就改」；作者要落实，请作者切回「写作」后再发一遍，这一轮作者的偏好也先不落库、同样提醒作者切回后再说。`
+      : ''
   // 稳定内容在前、每章都变的记忆简报在后（DeepSeek 前缀缓存按前缀整体命中）
   return `${directorPersona()}
 
@@ -452,7 +470,7 @@ ${redlineBlock(book)}
 ${wordListBlock(book)}
 ${styleBlock(book)}
 ${sampleBlock(book)}
-${chapterDiscipline}
+${chapterDiscipline}${readonlyBlock}
 
 ## 工具纪律
 - 每次工具调用都会以小卡形式给作者看，大方用。
@@ -474,6 +492,21 @@ const N = '\n'
 /** read_last_draft：默认取 2000 字，一次最多 8000 字（全文回灌正是要省的开销） */
 const READ_DRAFT_DEFAULT = 2000
 const READ_DRAFT_MAX = 8000
+
+/**
+ * 只读任务里导演还能用的工具：读类 + 看线 / 看人物详情 / 看设定类别 + 派只读调查员 + 收工。
+ * 用白名单而不是黑名单：以后新增的工具在只读下默认拦，除非明确加进来
+ */
+const READONLY_ALLOWED: ReadonlySet<string> = new Set([
+  ...READ_TOOLS,
+  'list_lines',
+  'get_character',
+  'list_card_kinds',
+  'spawn_subagent',
+  'finish'
+])
+/** 拦截卡回给模型的话（模型只看 data）：它据此改口给建议，而不是换个写工具再试 */
+const READONLY_DATA = '只读模式：不能改动任何内容。用文字给建议或示例，请作者切回「写作」后再发'
 
 /** 即时执行承诺信号：这就改/马上删/现在就写…（拦「光说不练」：承诺了却不在本轮调工具） */
 const ACT_NOW_RE = /(这就|现在就|马上|立刻|立即)[^。！？!?\n]{0,10}(改|删|建|写|加|换|存|更新|动)/g
@@ -589,6 +622,8 @@ export interface SubagentHost {
   onTurn?: () => void
   onProgress?: LoopOpts['onProgress']
   say?: LoopOpts['say']
+  /** 父任务只读时子循环同样只读（调查员本就只有读工具，这里是双保险） */
+  readOnly?: boolean
 }
 
 /**
@@ -635,6 +670,7 @@ async function runSubagent(spec: SubagentSpec, host: SubagentHost): Promise<Loop
     signal: host.signal,
     onTurn: host.onTurn,
     onProgress: host.onProgress,
+    readOnly: host.readOnly,
     subagent: { intercept: spec.intercept }
   })
   if (child.turns >= SUBAGENT_MAX_TURNS[spec.kind]) {
@@ -715,7 +751,8 @@ export async function runAgentLoop(opts: LoopOpts): Promise<LoopResult> {
     signal,
     onTurn: opts.onTurn,
     onProgress: opts.onProgress,
-    say: opts.say
+    say: opts.say,
+    readOnly: opts.readOnly
   }
 
   /** 取消检查：jobs 层 abort（作者取消/看门狗）后不再发起任何调用、不再执行任何工具 */
@@ -786,7 +823,7 @@ ${rows}
     const res = await callRaw(
       {
         slot: opts.slot ?? 'director',
-        system: opts.system ?? agentSystem(book, line?.id ?? '', mode),
+        system: opts.system ?? agentSystem(book, line?.id ?? '', mode, opts.readOnly === true),
         user: task,
         jsonHint: '',
         params: {
@@ -862,10 +899,12 @@ ${rows}
           )
           // 承诺原文先进历史，否则模型只看到「你刚才承诺了」却不知道自己承诺了什么
           messages.push(assistantMessage(res.text.trim(), res.thinking))
+          // 只读下不能让它「现在就调工具」：作者会以为改过了，要它改口成建议
           messages.push({
             role: 'user',
-            content:
-              mode === 'free'
+            content: opts.readOnly
+              ? '（系统提示：你刚才说要动手，但现在是只读模式，不能改动任何内容——作者会以为已经改了。请改为用文字给出建议或示例，并提醒作者切回「写作」后再发一遍。）'
+              : mode === 'free'
                 ? '（系统提示：你刚才口头承诺要执行操作，但本轮没有调用任何工具。若确实有待执行的承诺，现在直接调用对应工具完成；若上一条其实没有承诺、只是提问或给建议，就用一句话等作者确认，不要再重复承诺。）'
                 : '（系统提示：你刚才口头承诺要执行操作，但本轮没有调用任何工具。现在要么立即调用对应工具执行，要么向作者明确说明为什么暂不执行——禁止空头承诺。）'
           })
@@ -981,6 +1020,10 @@ ${rows}
       }
       const taken = await opts.subagent.intercept?.(name, input)
       if (taken) return taken
+    }
+    // 只读闸在服务端：不管模型怎么想，写工具与意图工具到不了 store（卡照落，作者看得见导演试过）
+    if (opts.readOnly && !READONLY_ALLOWED.has(name)) {
+      return { ok: false, summary: '已拦截（只读模式）', data: READONLY_DATA }
     }
     switch (name) {
       case 'finish': {
