@@ -98,11 +98,6 @@ export interface LoopOpts {
   tools: ToolDef[]
   /** 场景：写章（有 commit 链）或自由（无 commit） */
   mode: 'chapter' | 'free'
-  /**
-   * 作者本轮的原话（free 模式的点名闸用）：不传时拿任务指令本身当作者的话。
-   * 聊天里 revise_chapter 只在作者本轮点名改稿时执行，没人要求就拒掉
-   */
-  authorText?: string
   maxTurns?: number
   /** 覆盖系统提示（子智能体用自己的提示；默认导演人格 agentSystem） */
   system?: string
@@ -175,11 +170,8 @@ export function interceptorDefs(mode: 'chapter' | 'free'): ToolDef[] {
     },
     {
       name: 'revise_chapter',
-      description: `改已有章，替换旧版（旧版自动留底，可列出与恢复）。默认局部替换：先 read_chapter 读原文，把要改处直接给 edits（find=原文逐字引文，replace=改后文本，空串=删除；未点名处一字不动）。作者明确要求推倒重写时传 brief（整章重写的修改要求），由写作子智能体重写。只给 instruction 时由模型出改稿方案兜底，命中率不如自己给 edits。${
-        mode === 'free'
-          ? '只在作者本轮明确要求改稿时调用：作者没要求时先给建议与示例、等作者点名，系统会拒掉没被要求的改稿。'
-          : ''
-      }`,
+      description:
+        '改已有章，替换旧版（旧版自动留底，可列出与恢复）。默认局部替换：先 read_chapter 读原文，把要改处直接给 edits（find=原文逐字引文，replace=改后文本，空串=删除；未点名处一字不动）。作者明确要求推倒重写时传 brief（整章重写的修改要求），由写作子智能体重写。只给 instruction 时由模型出改稿方案兜底，命中率不如自己给 edits。',
       input_schema: {
         type: 'object',
         properties: {
@@ -449,7 +441,7 @@ function agentSystem(book: Book, lineId: string, mode: 'chapter' | 'free'): stri
 - 查不到就明说「书里还没写到」或「我不确定」，并告诉作者怎么核实；不许编细节圆场。
 - 作者表达的长期偏好（文风、节奏、口味、禁忌、终局方向）必须落库，不能只聊不记：当轮用 save_card 存成钉选卡（pinned=true、kind=custom、标题写明是作者偏好如「作者口味：不要感情线」、内容写进 authorText），之后每章写作都会带上；能进书配置的（文风/红线/正负词）同时用 update_book_config 写进去。
 - 你没有 commit_chapter/write_chapter_draft 权限（写新章走「写下一章」流程，由写章任务里的主智能体自主定走向）。
-- 作者要在已有章上改稿→revise_chapter：局部修改先 read_chapter 读原文，把要改处直接给 edits（原文→改后）；作者明确要求推倒重写才传 brief，由写作子智能体整章重写。作者本轮没有要求改稿时不要动手：先给建议与示例，等作者点名（系统会拒掉没被要求的改稿）。维护设定/人物/伏笔/红线/正负词→对应工具。
+- 作者要在已有章上改稿→revise_chapter：局部修改先 read_chapter 读原文，把要改处直接给 edits（原文→改后）；作者明确要求推倒重写才传 brief，由写作子智能体整章重写。维护设定/人物/伏笔/红线/正负词→对应工具。
 - 作者要写新章→直接调 propose_chapter（可带方向提示）排进写章队列，并告诉作者「已开章」；界面上没有「写下一章」按钮，不要让作者去找。
 - 承诺即执行：凡对作者说「这就改/马上改/现在就动手」，必须在同一轮调用对应工具完成，只说不做是违规；改不动就明说原因，不许空头承诺。反过来，别把问句、建议或等作者拍板的报告说成承诺——要作者拿主意的就直接问，不要先说「我就改」再等回复。`
   // 稳定内容在前、每章都变的记忆简报在后（DeepSeek 前缀缓存按前缀整体命中）
@@ -545,42 +537,6 @@ export function promiseToAct(text: string): string | null {
 /** 被追问后的抗议（没有承诺 / 上一条是问句）：不再追第二次 */
 export function isPromiseProtest(text: string): boolean {
   return PROTEST_RE.test(text)
-}
-
-/** 作者点名改稿的祈使词：单字动词带上下文限定（「写清楚」「换个说法」不算点名） */
-const REVISE_VERB_RE =
-  /改|替换|删除|删掉|删了|删一段|删第|调整|重写|修(?:改|正|一下|一版)|换(?:成|掉|了)|去掉|去除|清(?![新爽脆晨醒晰澄单点楚了着过的地]|一色|$|[，。！？!?,\s])|统一|完善|优化|润色|落实|精简|扩写|压缩|修订|校正/g
-/** 祈使词前紧挨着否定（不用改 / 别删 / 先不换）：不是点名。单字否定词只在句首才算（「错别字」的别不算） */
-const VERB_NEGATED_RE =
-  /(?:不用|不必|不想|不要|不能|不该|不会|不准|不许|不可|无需|无须|暂不|先不)[^，。！？!?\n]{0,3}$|(?:^|[，。！？!?\s])(?:不|别|没|未|勿|莫)[^，。！？!?\n]{0,3}$/
-/** 纯选项回复开头的口气词（就 / 那就 / 选 / 按 / 用…）与剩下的选项体（bba / 1,2,3 / 第二种 / a和c） */
-const CHOICE_HEAD_RE =
-  /^\s*(?:就|那|那就|好的?|行|嗯+|可以|同意|执行|照做|都)?\s*(?:选|要|按|用)?\s*(?:方案|选项)?\s*/
-const CHOICE_BODY_RE =
-  /^[第a-hA-H0-9一二三四五六七八九十,，、\s和与及.．]+(?:个|项|条|种)?(?:方案|选项)?(?:吧|就行|好了|可以|都行)?[。.!！]?\s*$/
-/** 只表示同意的短回复（好的 / 可以 / 执行） */
-const ASSENT_RE = /^(?:好的?|行|嗯+|可以|同意|执行|照做|就这么办|按你说的(?:办)?|都行)[。.!！]?$/
-/** 上一条回复摆了带编号 / 字母的改稿方案 */
-const OPTION_MARK_RE =
-  /(?:^|\n)\s*(?:[A-H][.、．)）]|[一二三四五六七八九十][.、．)）]|\d{1,2}[.、．)）])/
-/** 上一条回复里有改稿类措辞（还要同时摆了编号 / 字母选项或「建议」才算改稿方案） */
-const REVISE_PLAN_RE = /改|替换|删|去掉|去除|清|重写|润色|调整|修订|精简|统一/
-
-/**
- * 聊天里作者本轮有没有点名要改稿（点名闸：没人要求就不动稿，这不是新增确认步骤）。
- * ① 作者本轮的话带改稿祈使词；② 作者用纯选项（bba / 1,2,3）或「好的 / 执行」回复上一条摆了改稿方案的报告。
- */
-export function authorAskedRevision(authorText: string, previousReply: string): boolean {
-  const ask = authorText.trim()
-  if (!ask) return false
-  for (const m of ask.matchAll(REVISE_VERB_RE)) {
-    if (!VERB_NEGATED_RE.test(ask.slice(0, m.index ?? 0))) return true
-  }
-  if (ask.length > 12 || !REVISE_PLAN_RE.test(previousReply)) return false
-  const body = ask.replace(CHOICE_HEAD_RE, '')
-  if (/[a-hA-H0-9一二三四五六七八九十]/.test(body) && CHOICE_BODY_RE.test(body))
-    return OPTION_MARK_RE.test(previousReply)
-  return ASSENT_RE.test(ask) && (OPTION_MARK_RE.test(previousReply) || /建议/.test(previousReply))
 }
 
 /** 调查员可用工具：只读类 + finish */
@@ -752,26 +708,6 @@ export async function runAgentLoop(opts: LoopOpts): Promise<LoopResult> {
   const historyLen = opts.history.length
   let taskNote = '' // 并入 task 消息尾部的历次〔前情工作纪要〕
   const signal = opts.signal
-  // 点名闸的材料：作者本轮的话，以及模型上一轮的全部回复（作者用纯选项回复时看它有没有摆改稿方案；
-  // 一轮里白话与 finish 的收尾是两条消息，只看最后一条会漏掉前面的报告正文）
-  const gateApplies = mode === 'free' && !opts.subagent
-  const authorAsk = (opts.authorText ?? (gateApplies ? task : '')).trim()
-  const lastReply: string[] = []
-  for (let i = opts.history.length - 1; i >= 0; i--) {
-    const m = opts.history[i]
-    if (m?.role !== 'assistant') break
-    const c = m.content
-    lastReply.unshift(
-      typeof c === 'string'
-        ? c
-        : c
-            .filter((b): b is Extract<ContentBlock, { type: 'text' }> => b.type === 'text')
-            .map((b) => b.text)
-            .join('\n')
-    )
-  }
-  const previousReply = lastReply.join('\n')
-  const reviseNamed = authorAskedRevision(authorAsk, previousReply)
   // 派子智能体时的宿主：取消信号、喂狗、进度与工具卡出口都挂在父任务上
   const subHost: SubagentHost = {
     jobId,
@@ -1194,15 +1130,6 @@ ${rows}
         const chapterId = String(input.chapterId ?? '')
         const chapter = store.getChapter(chapterId)
         if (!chapter) return { ok: false, summary: '章节不存在', data: `章节 ${chapterId} 不存在` }
-        // 点名闸：聊天里作者本轮没要求改稿就不动稿（拒掉没被要求的改稿，不是新增确认步骤；
-        // 2026-12-01 线上实锤：被追问误伤后模型自行逐章改了 6 章 268 处）
-        if (gateApplies && !reviseNamed) {
-          return {
-            ok: false,
-            summary: '作者本轮没有要求改稿',
-            data: '作者本轮没有要求改稿，这次没有改动任何内容。先给建议与示例，等作者点名要改再调 revise_chapter。'
-          }
-        }
         const instruction = String(input.instruction ?? '')
         const b = store.getBook(bookId) ?? book
         const noHit = (): ToolResult => ({

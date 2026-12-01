@@ -2,8 +2,8 @@
  * 智能体健壮性冒烟（API 级，自带按身份行路由的桩，端口 3959；服务端口 3958）。
  * 覆盖（2026-12-01 生产日志排查后的修复，规格见 HANDOFF「智能体健壮性修复」）：
  *   ① 「光说不练」追问不再误伤：误触「bba」后的问句、等作者拍板的报告都不追问
- *   ② 聊天里改稿须作者本轮点名：没点名时 revise_chapter 被拒且正文不动；点名后放行；
- *      纯选项回复（bba）上一条摆了改稿方案的报告时放行，上一条没有方案时照拒
+ *   ② 聊天里改稿不设点名闸（2026-12-01 上线当晚即误拒正常改稿，当晚撤销）：作者本轮没有祈使词、
+ *      模型调 revise_chapter 照常改成功，且同样留底
  * 须先 npm run build（打的是 dist）。
  */
 import { spawn } from 'node:child_process'
@@ -293,25 +293,8 @@ try {
   )
   ok((await invoke('chapter:get', ch1.id)).content === DRAFT, '出报告后正文一字不动')
 
-  // ── ④ 纯选项「bba」回复上一条摆了改稿方案的报告 → 放行 ──
-  from = seen.length
-  push(
-    'main',
-    call('revise_chapter', {
-      chapterId: ch1.id,
-      instruction: '按方案 A',
-      edits: [{ find: '靴子里灌满海水', replace: '靴子里灌满了海水' }]
-    }),
-    call('finish', { message: '已按方案 A 改好。' })
-  )
-  job = await waitJob((await invoke('job:startChat', book.id, 'bba')).id, 'bba 选方案')
-  const EDITED_1 = DRAFT.replace('靴子里灌满海水', '靴子里灌满了海水')
-  ok(
-    (await invoke('chapter:get', ch1.id)).content === EDITED_1,
-    '纯选项回复改稿方案：点名成立，改稿放行'
-  )
-
-  // ── ③ 作者没点名 → revise_chapter 被拒 ──
+  // ── ③ 没点名的改稿：作者本轮没有祈使词，模型调 revise_chapter 照常改成功且留底 ──
+  //    （点名闸 2026-12-01 上线当晚即误拒正常改稿，已撤销：关键词判不了自然语言意图）
   from = seen.length
   push(
     'main',
@@ -321,51 +304,24 @@ try {
       instruction: '顺手把开头改顺一点',
       edits: [{ find: '靴子里灌满海水', replace: '靴子里灌满了海水' }]
     }),
-    call('finish', { message: '我先不动稿。' })
+    call('finish', { message: '看过了，顺手把开头一句改顺了。' })
   )
-  job = await waitJob(
-    (await invoke('job:startChat', book.id, '第 1 章写得怎么样？')).id,
-    '没点名的改稿'
-  )
+  await waitJob((await invoke('job:startChat', book.id, '第 1 章写得怎么样？')).id, '没点名的改稿')
+  const EDITED_1 = DRAFT.replace('靴子里灌满海水', '靴子里灌满了海水')
   let results = toolResults(mainReqs(from))
   ok(
-    results.some((t) => t.includes('失败：作者本轮没有要求改稿')) &&
-      !results.some((t) => t.includes('局部修改')),
-    '作者本轮没要求改稿：revise_chapter 被拒，模型看到「作者本轮没有要求改稿」'
-  )
-  ok((await invoke('chapter:get', ch1.id)).content === EDITED_1, '被拒的改稿正文不动')
-  const refusedCard = (await invoke('message:list', book.id)).find(
-    (m) => m.meta?.kind === 'tool' && m.meta.jobId === job.id && m.meta.tool === 'revise_chapter'
-  )
-  ok(
-    refusedCard?.meta?.ok === false &&
-      String(refusedCard?.content).includes('作者本轮没有要求改稿'),
-    '作者看到一张「没改」的工具卡'
-  )
-
-  // ── ⑤ 上一条没有改稿方案时，纯选项照拒 ──
-  from = seen.length
-  push('main', { text: '要开第 2 章就说一声，我打算让盐帮追到海蚀洞。' })
-  await waitJob((await invoke('job:startChat', book.id, '继续')).id, '过渡对话')
-  from = seen.length
-  push(
-    'main',
-    call('revise_chapter', {
-      chapterId: ch1.id,
-      instruction: '顺手再改',
-      edits: [{ find: '头也不抬', replace: '连头都没抬' }]
-    }),
-    call('finish', { message: '改了。' })
-  )
-  await waitJob((await invoke('job:startChat', book.id, '1')).id, '纯选项无方案')
-  results = toolResults(mainReqs(from))
-  ok(
-    results.some((t) => t.includes('失败：作者本轮没有要求改稿')) &&
+    results.some((t) => t.includes('局部修改 1/1 处')) &&
+      !results.some((t) => t.includes('作者本轮没有要求改稿')) &&
       (await invoke('chapter:get', ch1.id)).content === EDITED_1,
-    `上一条没有改稿方案：纯选项不算点名，改稿照拒（${results.join(' | ').slice(0, 200)}）`
+    `作者本轮没有祈使词、模型调 revise_chapter：照常改成功，正文已变（${results.join(' | ').slice(0, 200)}）`
+  )
+  let versions = await invoke('chapter:listVersions', ch1.id)
+  ok(
+    versions.length === 1 && versions[0]?.content === DRAFT,
+    `没点名的改稿同样留底（chapter:listVersions 列出旧版，${versions.length} 版）`
   )
 
-  // ── ⑥ 作者点名（祈使词）→ 放行 ──
+  // ── ④ 再改一处（下面留底测试要有两版旧稿） ──
   from = seen.length
   push(
     'main',
@@ -378,13 +334,13 @@ try {
   )
   await waitJob(
     (await invoke('job:startChat', book.id, '把第 1 章开头改得口语一点')).id,
-    '点名改稿'
+    '再改一处'
   )
   const EDITED_2 = EDITED_1.replace('头也不抬', '连头都没抬')
-  ok((await invoke('chapter:get', ch1.id)).content === EDITED_2, '作者用祈使词点名：改稿放行')
+  ok((await invoke('chapter:get', ch1.id)).content === EDITED_2, '再改一处：正文已替换')
 
   // ── ⑦ 改稿留底：列出旧版、恢复到旧版（逐字相等）、恢复前现状也留底 ──
-  let versions = await invoke('chapter:listVersions', ch1.id)
+  versions = await invoke('chapter:listVersions', ch1.id)
   ok(
     versions.length === 2 && versions[0]?.content === EDITED_1 && versions[1]?.content === DRAFT,
     `改稿后能列出旧版，新的在前（${versions.length} 版）`
@@ -785,7 +741,7 @@ try {
   ok((await invoke('chapter:get', ch1.id)).content === EDITED_3, '抗议后正文不动')
 
   // ── ⑧ 纯函数：线上实锤的几种回复 ──
-  const { authorAskedRevision, promiseToAct, isPromiseProtest } = await import(
+  const { promiseToAct, isPromiseProtest } = await import(
     new URL('../dist/main/agent/loop.js', import.meta.url)
   )
   const noNudge = [
@@ -813,44 +769,6 @@ B. 只清「这xxx」
     isPromiseProtest('上一条是问句，我没有承诺要执行操作。') &&
       !isPromiseProtest('我这就改第 3 章。'),
     '抗议识别'
-  )
-  ok(
-    authorAskedRevision('复查一下前几章的写作风格，完善一下', '') &&
-      authorAskedRevision('少量代词允许，只清「这xxx / 那xxx」', '') &&
-      authorAskedRevision('第 1 章换成老周的视角重写', ''),
-    '祈使词点名：完善 / 只清 / 换成…重写'
-  )
-  ok(
-    !authorAskedRevision('第 3 章写得怎么样？', '') &&
-      !authorAskedRevision('不用改，就这样', '') &&
-      !authorAskedRevision('写清楚一点是什么意思？', '') &&
-      !authorAskedRevision('你能换个说法解释一下这个设定吗', ''),
-    '没点名：疑问 / 否定 / 写清楚 / 换个说法'
-  )
-  ok(
-    authorAskedRevision(
-      'bba',
-      `A. 清掉代词
-B. 只清这xxx`
-    ) &&
-      authorAskedRevision(
-        '1,2,3',
-        `方案：
-1. 删掉开头
-2. 改对话`
-      ) &&
-      authorAskedRevision(
-        '就按第二种',
-        `两种改法：
-1. 删
-2. 改写`
-      ),
-    '纯选项回复改稿方案：点名成立'
-  )
-  ok(
-    !authorAskedRevision('bba', '第 7 章写完了。') &&
-      !authorAskedRevision('bba', '如果要修改第 3 章就告诉我。'),
-    '纯选项但上一条没有改稿方案：不算点名'
   )
 
   await settleBackground(() => stub.archiveCalls + stub.summaryCalls)
