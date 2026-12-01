@@ -444,6 +444,13 @@ try {
         left.length === 5 &&
         firstUser.includes('《第25章》')
     )
+    const proofreadReq = seen.filter((s) => s.system.includes('你是章纪要校对员'))[calls0]
+    ok(
+      '校对提示：替换说法取正文里最短够用的片段，不整句照搬（系统提示与应答形状都写明）',
+      proofreadReq.system.includes('最短够用') &&
+        proofreadReq.system.includes('不要整句照搬') &&
+        firstUser.includes('正文里最短够用的说法')
+    )
     consolidate.scheduleSummaryProofread(line)
     await consolidate.summaryProofreadSettled()
     ok(
