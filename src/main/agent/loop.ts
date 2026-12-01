@@ -630,8 +630,11 @@ export interface SubagentHost {
   say?: LoopOpts['say']
 }
 
-/** 调查翻十几轮资料、写手分段交稿带两轮回改都够用；再多多半是在打转 */
-const SUBAGENT_MAX_TURNS = 12
+/**
+ * 子智能体的轮数上限：调查翻十几轮资料够用；写手分段交稿带两轮退回回改、中间还要读人设与前文，
+ * 12 轮实锤不够（第 7 章：5 段交稿 + 2 次读 + 2 次退回就跑满，回执都没交）——给到 16
+ */
+const SUBAGENT_MAX_TURNS = { research: 12, write: 16 } as const
 const SUBAGENT_LABEL = { research: '调查员', write: '写作子智能体' } as const
 
 /**
@@ -663,7 +666,7 @@ async function runSubagent(spec: SubagentSpec, host: SubagentHost): Promise<Loop
     history: [],
     tools: spec.tools,
     mode: 'free',
-    maxTurns: SUBAGENT_MAX_TURNS,
+    maxTurns: SUBAGENT_MAX_TURNS[spec.kind],
     system: spec.system,
     slot: spec.slot,
     maxTokens: spec.maxTokens,
@@ -673,9 +676,9 @@ async function runSubagent(spec: SubagentSpec, host: SubagentHost): Promise<Loop
     onProgress: host.onProgress,
     subagent: { intercept: spec.intercept }
   })
-  if (child.turns >= SUBAGENT_MAX_TURNS) {
+  if (child.turns >= SUBAGENT_MAX_TURNS[spec.kind]) {
     console.warn(
-      `[agent] jobId=${host.jobId} ${SUBAGENT_LABEL[spec.kind]}跑满 ${SUBAGENT_MAX_TURNS} 轮`
+      `[agent] jobId=${host.jobId} ${SUBAGENT_LABEL[spec.kind]}跑满 ${SUBAGENT_MAX_TURNS[spec.kind]} 轮`
     )
   }
   return child

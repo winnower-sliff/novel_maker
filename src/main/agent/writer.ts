@@ -44,7 +44,7 @@ function deliveryRules(rewrite: boolean): string {
   }
 - 本章写完时 submit_draft 传 done:true，系统自检（负向词 / 接缝重复 / 穿帮词 / 元语言 / 重复段落${
     rewrite ? '' : ' / 字数'
-  }）。有问题会把原句退回给你：用 revise_draft 就地改（find=原句逐字引文，replace=改后文本），改完再传 done:true 复检；最多退回两次，仍不过就带着报告交稿。
+  }）。有问题会把原句退回给你：用 revise_draft 就地改（find=原句逐字引文，replace=改后文本），每次改完系统会自动复检，不用再传一次 done:true；最多退回两次，仍不过就带着报告交稿。
 - 自检通过后调 finish${
     rewrite
       ? '收尾。'
@@ -421,7 +421,7 @@ const WRITER_READ = new Set([...READ_TOOLS, 'get_character'])
 const SUBMIT_DRAFT: ToolDef = {
   name: 'submit_draft',
   description:
-    '交一段正文（接在已交内容之后，每段 1500 字以内）。本章写完时传 done:true 触发自检：有问题会把原句和改法退回给你，revise_draft 改完再交；通过后调 finish。',
+    '交一段正文（接在已交内容之后，每段 1500 字以内）。本章写完时传 done:true 触发自检：有问题会把原句和改法退回给你，revise_draft 改完系统会自动复检；通过后调 finish。',
   input_schema: {
     type: 'object',
     properties: {
@@ -434,7 +434,7 @@ const SUBMIT_DRAFT: ToolDef = {
 const REVISE_DRAFT: ToolDef = {
   name: 'revise_draft',
   description:
-    '改已交的草稿：find=草稿里逐字连续的一段原句，replace=改后文本（空串=删除）。字面量精确替换，命中的每一处都换；找不到原句会失败，并回你草稿的开头与结尾。',
+    '改已交的草稿：find=草稿里逐字连续的一段原句，replace=改后文本（空串=删除）。字面量精确替换，命中的每一处都换；找不到原句会失败，并回你草稿的开头与结尾。被自检退回后改完，系统会自动复检并告诉你过没过。',
   input_schema: {
     type: 'object',
     properties: {
@@ -614,6 +614,8 @@ export function createWriter(
   let report: LintReport | null = null
   let stale = false // 草稿在上次自检之后又改过
   let returns = 0
+  // 自检刚退回过、写手还没改：改完（revise_draft）或再交一次 submit_draft（哪怕是空段）时系统自动复检
+  let awaitingRecheck = false
   let receipt: WriterReceipt | null = null
 
   const words = (): number => content.replace(/\s/g, '').length
@@ -636,28 +638,39 @@ export function createWriter(
     cardMeta: { words: words() }
   })
 
-  /** 自检闸：有 major 且还能退回就退回给写手改；通过或退回次数用完则放行（带着报告） */
-  const gate = (): ToolResult | null => {
+  /**
+   * 自检闸：有 major 且还能退回就退回给写手改；通过或退回次数用完则放行（带着报告）。
+   * 退回时记下「等着复检」：写手 revise_draft 改完、或再交一次 submit_draft（哪怕是空段）时系统自动复检，
+   * 省掉一轮（线上实锤：写手改完想复检却发了空段，被「这一段是空的」退回，12 轮就这么耗尽）。
+   */
+  const gate = (recheck = false): ToolResult | null => {
     if (!content.trim())
       return author(
         refuse('还没有正文', '先 submit_draft 交正文。'),
         '写手还没交正文，系统让它先交。'
       )
     const r = lint()
-    if (r.pass || returns >= MAX_RETURNS) return null
+    if (r.pass || returns >= MAX_RETURNS) {
+      awaitingRecheck = false
+      return null
+    }
     returns++
+    awaitingRecheck = true
     return author(
       refuse(
         `自检退回（第 ${returns}/${MAX_RETURNS} 次）`,
-        `自检退回（第 ${returns}/${MAX_RETURNS} 次），以下问题要改：\n${issues(r)}\n\n用 revise_draft 就地修改（find=原句逐字引文，replace=改后文本），改完再 submit_draft 传 done:true 复检。`
+        `${recheck ? '复检仍未通过，' : ''}自检退回（第 ${returns}/${MAX_RETURNS} 次），以下问题要改：\n${issues(r)}\n\n继续用 revise_draft 就地修改（find=原句逐字引文，replace=改后文本），改完系统会自动复检。`
       ),
       [
-        `自检发现问题，退回写手自己改（最多 ${MAX_RETURNS} 次）：`,
+        recheck
+          ? `改后复检仍有问题，再次退回写手自己改（最多 ${MAX_RETURNS} 次）：`
+          : `自检发现问题，退回写手自己改（最多 ${MAX_RETURNS} 次）：`,
         ...issuesForAuthor(r, content, book.negativeWords).map((l) => `· ${l}`)
       ].join('\n')
     )
   }
-  const passed = (): ToolResult => {
+  /** 自检放行：recheckLead 说明刚改了什么（「已替换 3 处，现在 N 字」）= 复检口吻；不传 = 交稿时的收稿 */
+  const passed = (recheckLead?: string): ToolResult => {
     const r = report as LintReport
     const majors = r.issues.filter((i) => i.level === 'major').length
     return majors
@@ -665,7 +678,7 @@ export function createWriter(
           {
             ok: true,
             summary: `本章写完，自检有 ${majors} 处要改`,
-            data: `已收稿 ${words()} 字。自检仍有 ${majors} 个 major 问题，退回次数已用完——带着报告入书：\n${issues(r)}\n现在调用 finish 提交回执。`
+            data: `${recheckLead ?? `已收稿 ${words()} 字`}。自检仍有 ${majors} 个 major 问题，退回次数已用完——带着报告入书：\n${issues(r)}\n现在调用 finish 提交回执。`
           },
           [
             '退回次数已用完，带着这些问题交稿：',
@@ -676,18 +689,24 @@ export function createWriter(
           {
             ok: true,
             summary: '本章写完，自检通过',
-            data: `已收稿 ${words()} 字，自检通过。现在调用 finish 提交回执。`
+            data: recheckLead
+              ? `${recheckLead}。复检通过，可以 finish。`
+              : `已收稿 ${words()} 字，自检通过。现在调用 finish 提交回执。`
           },
           '自检通过。'
         )
   }
+  /** 自动复检：仍没过就再退回（写手继续改），过了或退回次数用完就放行并告诉写手下一步 */
+  const recheck = (lead: string): ToolResult => gate(true) ?? passed(lead)
 
   const intercept: ToolInterceptor = async (name, toolInput) => {
     switch (name) {
       case 'submit_draft': {
         abort()
         const piece = typeof toolInput.text === 'string' ? toolInput.text.trim() : ''
-        if (toolInput.text !== undefined && !piece) {
+        // 空段而已有草稿 = 写手想复检（线上实锤：改完想复检却发了空段，被「这一段是空的」退回，白费一轮）→ 直接复检
+        const blank = toolInput.text !== undefined && !piece
+        if (blank && !content.trim()) {
           return author(
             refuse('这一段是空的', 'submit_draft 的 text 是空白；只传 done:true 表示本章写完。'),
             '写手交了一段空白，系统让它重交。'
@@ -698,7 +717,7 @@ export function createWriter(
           stale = true
           progress()
         }
-        if (toolInput.done !== true) {
+        if (toolInput.done !== true && !blank) {
           return author(
             {
               ok: true,
@@ -708,7 +727,8 @@ export function createWriter(
             `这一段 ${piece.replace(/\s/g, '').length} 字，累计 ${words()} 字。正文不入聊天，定稿入书后在成品卡里看全文。`
           )
         }
-        const fail = gate()
+        // 空段 = 复检请求：按复检的口吻回（仍不过要说「复检仍未通过」）
+        const fail = gate(blank)
         return fail ?? passed()
       }
       case 'revise_draft': {
@@ -745,6 +765,27 @@ export function createWriter(
         content = r.next
         stale = true
         progress()
+        // 被退回后改完：自动复检，过不过当场告诉写手，省掉一轮「传 done:true 再被退回」
+        if (awaitingRecheck) {
+          const outcome = recheck(`已替换 ${r.hits} 处，现在 ${words()} 字`)
+          const passedNow = outcome.ok && outcome.summary === '本章写完，自检通过'
+          const card = !outcome.ok
+            ? `按自检意见就地改了 ${r.hits} 处，复检仍有问题，再次退回写手自己改。`
+            : passedNow
+              ? `按自检意见就地改了 ${r.hits} 处，复检通过。`
+              : `按自检意见就地改了 ${r.hits} 处，复检仍有问题但退回次数已用完，带着报告交稿。`
+          return author(
+            {
+              ...outcome,
+              summary: !outcome.ok
+                ? `复检未通过，自检退回`
+                : passedNow
+                  ? `改了 ${r.hits} 处，复检通过`
+                  : `改了 ${r.hits} 处，退回次数已用完`
+            },
+            card
+          )
+        }
         return author(
           {
             ok: true,

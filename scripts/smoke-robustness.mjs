@@ -40,6 +40,7 @@ const PARAS = [
   '两人顺着铁梯爬进灯室，林岸用断刀撬开灯座下松动的铁板，露出一道向下的石阶。老周说：「暗门，直通海蚀洞。走。」'
 ]
 const DRAFT = PARAS.join('\n\n')
+const NL2 = String.fromCharCode(10, 10)
 const RECEIPT_SUMMARY = '林岸在灯塔与老周碰头，躲过盐帮追踪，从灯室暗门下到海蚀洞。'
 
 /** 身份行定义在 src/main/agent/writer.ts、src/main/director/*.ts，改了要同步这里 */
@@ -525,6 +526,91 @@ try {
       (spawnResult ?? '').includes('林岸踩着礁石往灯塔走，守塔人老周（回复被截断）'),
     `调查员的 finish 被截断：带回已完整的结论前缀并注明（${spawnResult}）`
   )
+
+  // ── ⑧ 写手：被退回后 revise_draft 自动复检；空段提交直接复检 ──
+  const PARAS2 = [
+    '盐帮的人摸进灯塔时，林岸忽然吹灭了手里的灯。老周把渔网往铁梯上一搭，低声说：「别出声。」',
+    '脚步声在铁梯上停了停，又往下去了。两人等了半炷香，忽然听见塔门外有船桨划水的声音。老周先钻出暗门，林岸断后。',
+    '海蚀洞里的平底船还泊在原处。老周解缆，林岸撑篙，小船悄悄出了洞口。身后的灯塔黑着，像什么都没发生过。'
+  ]
+  const DRAFT2 = PARAS2.join('\n\n')
+  await invoke('book:update', book.id, { negativeWords: ['忽然'] })
+  const BRIEF2 =
+    '盐帮的人摸进灯塔，林岸与老周躲在暗门里脱身，从海蚀洞乘船离开。灯塔重新亮起，把追踪者照在滩涂上。基调冷硬克制，短句为主，情绪藏在动作里；不要写出盐帮人的名字。'
+  const writerReqsSince = (at) => seen.slice(at).filter(isWriter)
+  const writerResults = (at) => toolResults(writerReqsSince(at).slice(-1))
+  // ① 退回 → revise_draft 改对 → 自动复检通过 → 直接 finish（不再需要 submit_draft done:true）
+  from = seen.length
+  push(
+    'main',
+    call('write_chapter_draft', { brief: BRIEF2, title: '盐帮夜巡' }),
+    call('commit_chapter'),
+    call('finish', { message: '第 2 章已入书。' })
+  )
+  push(
+    'writer',
+    call('submit_draft', { text: PARAS2[0] }),
+    call('submit_draft', { text: PARAS2[1] }),
+    call('submit_draft', { text: PARAS2[2], done: true }),
+    call('revise_draft', { find: '忽然', replace: '' }),
+    call('finish', { summary: '盐帮夜巡扑空，林岸与老周从海蚀洞乘船离开。' })
+  )
+  const wJob = await waitJob((await invoke('job:startWrite', book.id)).id, '写手自动复检')
+  let wr = writerResults(from)
+  ok(
+    wr.some((t) => t.includes('自检退回（第 1/2 次）')) &&
+      wr.some((t) => t.includes('已替换 2 处') && t.includes('复检通过，可以 finish')),
+    `revise_draft 改对后自动复检通过，写手直接 finish（写手调用 ${writerReqsSince(from).length} 次）`
+  )
+  ok(
+    writerReqsSince(from).length === 5,
+    '写手 5 轮收工：交稿 3 + 改 1 + 回执 1，省掉一轮「传 done:true 复检」'
+  )
+  const ch2 = (await invoke('book:get', book.id)).chapters[1]
+  const ch2Fresh = await invoke('chapter:get', ch2.id)
+  ok(
+    ch2Fresh.content === DRAFT2.replaceAll('忽然', '') &&
+      ch2Fresh.summary === '盐帮夜巡扑空，林岸与老周从海蚀洞乘船离开。',
+    '第 2 章正文=去掉两处「忽然」后的定稿，纪要来自写手回执（复检通过后确实交了回执）'
+  )
+  const wCards = (await invoke('message:list', book.id)).filter(
+    (m) => m.meta?.kind === 'tool' && m.meta.jobId === wJob.id && m.meta.tool === 'revise_draft'
+  )
+  ok(
+    wCards.length === 1 && String(wCards[0]?.content).includes('复检通过'),
+    '作者看到「改了…复检通过」的写手卡'
+  )
+  // ② 退回 → 空段 submit_draft → 直接复检（仍不过：再次退回）→ revise_draft 改对 → 复检通过 → finish
+  // 第 3 章换一段不同的正文：与第 2 章同文会被「接缝重复」拦下，就不是这条用例要测的东西了
+  const DRAFT3 = [
+    '天快亮时，盐帮的人忽然退出了灯塔。老周从暗门探出头看了看，招手让林岸跟上。两人沿着退潮的滩涂往西走。',
+    '走过防波堤，老周忽然停住，指了指前面的水湾：「船在那儿。上了船就别回头。」林岸点头，把断刀收进怀里。',
+    '平底船推开雾气出了港。老周摇橹，林岸坐在船头望着渐渐远去的灯塔。潮水开始上涨，把滩涂上的脚印一个个淹没。'
+  ].join(NL2)
+  from = seen.length
+  push(
+    'main',
+    call('write_chapter_draft', { brief: BRIEF2, title: '夜巡再探' }),
+    call('commit_chapter'),
+    call('finish', { message: '第 3 章已入书。' })
+  )
+  push(
+    'writer',
+    call('submit_draft', { text: DRAFT3, done: true }),
+    call('submit_draft', { text: '  ' }),
+    call('revise_draft', { find: '忽然', replace: '' }),
+    call('finish', { summary: '盐帮再次扑空。' })
+  )
+  await waitJob((await invoke('job:startWrite', book.id)).id, '空段复检')
+  wr = writerResults(from)
+  ok(
+    wr.some((t) => t.includes('复检仍未通过，自检退回（第 2/2 次）')) &&
+      !wr.some((t) => t.includes('这一段是空的')) &&
+      wr.some((t) => t.includes('复检通过，可以 finish')),
+    `空段提交直接复检：不再回「这一段是空的」，仍不过就再次退回、改对后复检通过（${wr.map((t) => t.slice(0, 18)).join(' | ')}）`
+  )
+  ok(writerReqsSince(from).length === 4, '写手 4 轮收工：交稿 1 + 空段复检 1 + 改 1 + 回执 1')
+  await invoke('book:update', book.id, { negativeWords: [] })
 
   // ── ⑧ 真承诺被追问一次后，模型回「没有承诺 / 上一条是问句」→ 不追第二次 ──
   from = seen.length
