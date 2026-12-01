@@ -13,6 +13,8 @@
   - ⑥ 冒烟：新增 `scripts/smoke-memory-consolidate.mjs`（自带按身份行路由的桩），覆盖迁移后旧数据一行不少、纪要校对的正反例、正文不变、提炼卡、不一致只建议、梗概重建成功 / 回退、文风画像与审读风格节；三个桩（`smoke-m3-stub` / `smoke-writer-subagent` / `smoke-memory`）给新增后台调用加旁路应答；预期 24 套
   - ⑦ 文档：AGENTS.md、DECISIONS §14 M7 标注已实现；工具有增改时同步 `mobile/src/pages/write/labels.ts`
 - 硬约束：只增不减（迁移只加列 / 表，同步 `forkLine` 的 COPY_COLUMNS）；不自动改正文；设定 / 人物 / 伏笔的不一致只建议；系统整理的内容标「以正文为准」；不新增确认步骤；LLM 生成的改动一律原句核对后才落库
+- 收尾补丁（2026-12-01，真实模型抽查后开）：分支 fix/memory-followups（worktree memory4，基于阶段三合并提交 c462aaa）——①章题占位话术：真实模型把「未定，由写手拟题」当 title 传进 write_chapter_draft，两章章题都落了这句占位话术（线上 7 章未中）→ 导演没定章题时由写手在回执里拟，commit_chapter 可改定；②事件原句对不上正文时退一步取最长逐字片段（≥12 字），关键剧情不再整条丢（真实抽查两轮：4 条丢 2、6 条丢 1）；③「得知」指向自己的条目不记并留痕（真实抽查：周衡得知「对方是周探长」）
+
 - 下一步：子代理完成 → 验收 → 主 checkout 合并 → npm run verify → 真实模型抽查 → 查生产无任务 → npm run deploy（不出 APK）→ 清理开发线 → HANDOFF 清回空闲 → 汇报
 
 ## 当前状态：空闲（2026-11-30）
