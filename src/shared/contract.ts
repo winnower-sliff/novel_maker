@@ -5,6 +5,7 @@ import type {
   Book,
   Card,
   Chapter,
+  ChapterVersion,
   Character,
   ChatMessage,
   ChatMessageRow,
@@ -230,6 +231,8 @@ export const invokeContract = {
   'line:activate': { args: z.tuple([z.string(), z.string()]), ret: ret<boolean>() },
   'line:delete': { args: z.tuple([z.string(), z.boolean()]), ret: ret<boolean>() },
   'chapter:get': { args: z.tuple([z.string()]), ret: ret<Chapter | null>() },
+  'chapter:listVersions': { args: z.tuple([z.string()]), ret: ret<ChapterVersion[]>() },
+  'chapter:restoreVersion': { args: z.tuple([z.string()]), ret: ret<Chapter | null>() },
   'card:list': {
     args: z.tuple([z.string(), CardKindSchema.optional(), z.string().optional()]),
     ret: ret<Card[]>()
@@ -393,6 +396,10 @@ export interface Api {
   }
   chapter: {
     get: InvokeFn<'chapter:get'>
+    /** 某章的改稿留底（旧版），新的在前 */
+    listVersions: InvokeFn<'chapter:listVersions'>
+    /** 恢复到某一留底版（恢复前现状也会留底） */
+    restoreVersion: InvokeFn<'chapter:restoreVersion'>
   }
   card: {
     list: InvokeFn<'card:list'>

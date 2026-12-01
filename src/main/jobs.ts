@@ -241,6 +241,25 @@ function progressRelay(jobId: string): NonNullable<LoopOpts['onProgress']> {
   }
 }
 
+/**
+ * 改稿后的后台刷新（纪要重写 / 梗概合并 / 事件重抽 / 校对）去抖：一个任务里同一章改几次，只在任务结束时各跑一次。
+ * 线上实锤（2026-12-01）：第 7 章在一个聊天任务里被改了 5 次，每改一次就整章重抽 + 校对 + 合并一遍。
+ * 任务结束（含取消、失败）也刷新：改过的章正文确实变了，档案不能停在旧版上。
+ */
+function revisionSink(): { onChapterRevised: (chapterId: string) => void; flush: () => void } {
+  const revised = new Set<string>()
+  return {
+    onChapterRevised: (chapterId) => void revised.add(chapterId),
+    flush: () => {
+      for (const chapterId of revised) {
+        noteRevisedChapter(chapterId)
+        noteRevisedForArchive(chapterId)
+      }
+      revised.clear()
+    }
+  }
+}
+
 /** agent say 落库工厂：工具卡同时实时广播（job:activity） */
 function agentSay(
   jobId: string,
@@ -351,53 +370,59 @@ async function runAgentChapterJob(
     : `写第 ${chapterNo} 章。作者没有给倾向：综合现状卡、伏笔与前文自主定走向，按写章任务纪律自主完成全流程。`
   // 计划模式下 direction.text = 已批准的计划 + 作者补充：作为「本章计划」交给写作子智能体；否则是作者对本章的倾向
   const planMode = Boolean(book.planMode)
-  const result = await runAgentLoop({
-    jobId: job.id,
-    bookId: job.bookId,
-    task,
-    history: [],
-    mode: 'chapter',
-    chapterDirection: planMode ? '' : direction.text,
-    chapterPlan: planMode ? direction.text : undefined,
-    tools: [...toolDefs(), ...interceptorDefs('chapter')],
-    signal,
-    onDelta: chatSaver(job.id),
-    say: agentSay(job.id, job.bookId),
-    onTurn: () => updateJob(job.id, { watchdogAt: Date.now() }),
-    onProgress: progressRelay(job.id),
-    onChapterCommitted: (chapter, extra) => {
-      note(job.id, 'chapter', `《${chapter.title}》已入书`)
-      updateJob(job.id, {
-        chapterId: chapter.id,
-        payload: {
-          draftText: chapter.content,
-          draftWordCount: chapter.wordCount,
-          recap: {
-            summary: extra.summary,
-            stateChanges: [],
-            cardOps: [],
-            foreshadowOps: [],
-            quickActions: extra.quickActions
+  const revisions = revisionSink()
+  try {
+    const result = await runAgentLoop({
+      jobId: job.id,
+      bookId: job.bookId,
+      task,
+      history: [],
+      mode: 'chapter',
+      chapterDirection: planMode ? '' : direction.text,
+      chapterPlan: planMode ? direction.text : undefined,
+      tools: [...toolDefs(), ...interceptorDefs('chapter')],
+      signal,
+      onDelta: chatSaver(job.id),
+      say: agentSay(job.id, job.bookId),
+      onTurn: () => updateJob(job.id, { watchdogAt: Date.now() }),
+      onProgress: progressRelay(job.id),
+      onChapterRevised: revisions.onChapterRevised,
+      onChapterCommitted: (chapter, extra) => {
+        note(job.id, 'chapter', `《${chapter.title}》已入书`)
+        updateJob(job.id, {
+          chapterId: chapter.id,
+          payload: {
+            draftText: chapter.content,
+            draftWordCount: chapter.wordCount,
+            recap: {
+              summary: extra.summary,
+              stateChanges: [],
+              cardOps: [],
+              foreshadowOps: [],
+              quickActions: extra.quickActions
+            }
           }
+        })
+        const b2 = getBook(job.bookId)
+        if (b2) {
+          // 前情梗概后台合并 + 事件时间线后台抽取 + 纪要后台校对（都 fire-and-forget：失败只记日志，绝不让写章任务受影响）
+          scheduleStoryRecap(job.lineId)
+          scheduleEventExtraction(job.lineId)
+          scheduleSummaryProofread(job.lineId)
+          const n = effectiveChapters(job.lineId).length
+          if (n > 0 && n % 8 === 0) maybeQueueAudit(job.bookId, job.lineId)
         }
-      })
-      const b2 = getBook(job.bookId)
-      if (b2) {
-        // 前情梗概后台合并 + 事件时间线后台抽取 + 纪要后台校对（都 fire-and-forget：失败只记日志，绝不让写章任务受影响）
-        scheduleStoryRecap(job.lineId)
-        scheduleEventExtraction(job.lineId)
-        scheduleSummaryProofread(job.lineId)
-        const n = effectiveChapters(job.lineId).length
-        if (n > 0 && n % 8 === 0) maybeQueueAudit(job.bookId, job.lineId)
       }
-    }
-  })
-  return finishJob(job.id, {
-    state: 'done',
-    step: '',
-    payload: { answer: result.text },
-    watchdogAt: 0
-  })
+    })
+    return finishJob(job.id, {
+      state: 'done',
+      step: '',
+      payload: { answer: result.text },
+      watchdogAt: 0
+    })
+  } finally {
+    revisions.flush()
+  }
 }
 
 /** 重试（W6「再试」/中断恢复 W13）：重新排队，按先来后到衔接 */
@@ -485,7 +510,7 @@ async function runReviseJob(job: Job, signal: AbortSignal): Promise<Job | null> 
     prev?.content?.slice(-400)
   )
   const clean = stripHtmlComments(applied.next)
-  replaceChapterContent(revise.chapterId, clean)
+  replaceChapterContent(revise.chapterId, clean, `改章任务（任务 ${job.id}）`)
   // 后台按新正文重写该章纪要，并把前情梗概里涉及本章的说法更正（fire-and-forget，失败只记日志）
   noteRevisedChapter(revise.chapterId)
   // 事件时间线与人物所知同样按新正文重抽（fire-and-forget）
@@ -627,85 +652,100 @@ async function runChatJob(job: Job, signal: AbortSignal): Promise<Job | null> {
   const planBlock = waitingPlan?.payload.plan
     ? `\n\n〔本章计划（等作者过目中，作者聊的内容可能与此相关）〕\n${waitingPlan.payload.plan}`
     : ''
+  // 点名闸只认作者本轮的话：任务的 question + 本任务里作者再说的话（不含附上的计划书）
+  const authorText = [
+    question,
+    ...listMessages(job.bookId, { limit: 40 })
+      .filter((m) => m.role === 'user' && m.meta?.jobId === job.id && m.content !== question)
+      .map((m) => m.content)
+  ].join('\n')
   // 轮开始清空流式缓冲（新一轮从 0 计流，落库消息卡接管旧内容）
   const cs = chatSaver(job.id)
   const ts = thinkSaver(job.id)
-  const result = await runAgentLoop({
-    jobId: job.id,
-    bookId: job.bookId,
-    task: question + planBlock,
-    history,
-    mode: 'free',
-    tools: [...toolDefs(), ...interceptorDefs('free')],
-    signal,
-    onDelta: cs,
-    onThinking: ts,
-    // chat 白话链路开思考（思考折叠区 UI）；写章/改章链路保持默认 disabled
-    thinking: 'enabled',
-    say: agentSay(job.id, job.bookId),
-    // 聊天里也能派写手整章重写（revise_chapter 的 brief）：同样报字数进度
-    onProgress: progressRelay(job.id),
-    onTurn: () => {
-      updateJob(job.id, { watchdogAt: Date.now() })
-      cs.reset()
-      ts.reset()
-    },
-    // 同一轮输出中途断线会从头重试：已推给前端的半截内容必须清掉，否则与新稿拼在一起
-    onRestart: () => {
-      cs.reset()
-      ts.reset()
-    },
-    // 意图动作（对话驱动开章/审读/审计）：避免 loop→jobs 循环依赖，经 actions 注入
-    actions: {
-      startChapter: (hint) => {
-        startWrite(job.bookId, hint)
-        return hint ? `写章任务已排队（方向倾向已带上：${hint.slice(0, 60)}）` : '写章任务已排队'
-      },
-      review: async (chapterId) => {
-        const line = activeLine(getBook(job.bookId) ?? book)
-        const ch =
-          (chapterId ? getChapter(chapterId) : undefined) ?? previousChapter(line?.id ?? job.lineId)
-        if (!ch) return '没有可审读的章节'
-        const b = getBook(job.bookId) ?? book
-        const report = await genReview(b, ch.lineId, ch, signal)
-        return `《${ch.title}》审读报告（${report.score} 分）：${report.verdict}\n维度发现：${report.findings
-          .map((f) => `[${f.dimension}/${f.level}] ${f.comment}`)
-          .join('；')}\n建议：${report.suggestions.join('；')}`
-      },
-      audit: async () => {
-        const b = getBook(job.bookId) ?? book
-        const chapters = effectiveChapters(job.lineId)
-        if (chapters.length < 2) return '章节太少（不足 2 章），无从审计'
-        const recent = chapters.slice(-10).map((c) => ({
-          orderNo: c.orderNo,
-          title: c.title,
-          summary: c.summary
-        }))
-        const report = await genAudit(b, job.lineId, recent, chapters.slice(-2), signal)
-        return `全书审计报告（${report.score} 分）：${report.verdict}\n${report.findings
-          .map((f) => `[${f.dimension}/${f.level}] ${f.comment}`)
-          .join('；')}\n建议：${report.suggestions.join('；')}`
-      }
-    }
-  })
-  // loop 未落白话时（直接 finish）补一条，保证对话流有回音
-  if (
-    result.text &&
-    !listMessages(job.bookId, { limit: 3 }).some((m) => m.content === result.text)
-  ) {
-    pushMessage({
+  const revisions = revisionSink()
+  try {
+    const result = await runAgentLoop({
+      jobId: job.id,
       bookId: job.bookId,
-      role: 'assistant',
-      content: result.text,
-      meta: { kind: 'chat', jobId: job.id }
+      task: question + planBlock,
+      history,
+      mode: 'free',
+      authorText,
+      onChapterRevised: revisions.onChapterRevised,
+      tools: [...toolDefs(), ...interceptorDefs('free')],
+      signal,
+      onDelta: cs,
+      onThinking: ts,
+      // chat 白话链路开思考（思考折叠区 UI）；写章/改章链路保持默认 disabled
+      thinking: 'enabled',
+      say: agentSay(job.id, job.bookId),
+      // 聊天里也能派写手整章重写（revise_chapter 的 brief）：同样报字数进度
+      onProgress: progressRelay(job.id),
+      onTurn: () => {
+        updateJob(job.id, { watchdogAt: Date.now() })
+        cs.reset()
+        ts.reset()
+      },
+      // 同一轮输出中途断线会从头重试：已推给前端的半截内容必须清掉，否则与新稿拼在一起
+      onRestart: () => {
+        cs.reset()
+        ts.reset()
+      },
+      // 意图动作（对话驱动开章/审读/审计）：避免 loop→jobs 循环依赖，经 actions 注入
+      actions: {
+        startChapter: (hint) => {
+          startWrite(job.bookId, hint)
+          return hint ? `写章任务已排队（方向倾向已带上：${hint.slice(0, 60)}）` : '写章任务已排队'
+        },
+        review: async (chapterId) => {
+          const line = activeLine(getBook(job.bookId) ?? book)
+          const ch =
+            (chapterId ? getChapter(chapterId) : undefined) ??
+            previousChapter(line?.id ?? job.lineId)
+          if (!ch) return '没有可审读的章节'
+          const b = getBook(job.bookId) ?? book
+          const report = await genReview(b, ch.lineId, ch, signal)
+          return `《${ch.title}》审读报告（${report.score} 分）：${report.verdict}\n维度发现：${report.findings
+            .map((f) => `[${f.dimension}/${f.level}] ${f.comment}`)
+            .join('；')}\n建议：${report.suggestions.join('；')}`
+        },
+        audit: async () => {
+          const b = getBook(job.bookId) ?? book
+          const chapters = effectiveChapters(job.lineId)
+          if (chapters.length < 2) return '章节太少（不足 2 章），无从审计'
+          const recent = chapters.slice(-10).map((c) => ({
+            orderNo: c.orderNo,
+            title: c.title,
+            summary: c.summary
+          }))
+          const report = await genAudit(b, job.lineId, recent, chapters.slice(-2), signal)
+          return `全书审计报告（${report.score} 分）：${report.verdict}\n${report.findings
+            .map((f) => `[${f.dimension}/${f.level}] ${f.comment}`)
+            .join('；')}\n建议：${report.suggestions.join('；')}`
+        }
+      }
     })
+    // loop 未落白话时（直接 finish）补一条，保证对话流有回音
+    if (
+      result.text &&
+      !listMessages(job.bookId, { limit: 3 }).some((m) => m.content === result.text)
+    ) {
+      pushMessage({
+        bookId: job.bookId,
+        role: 'assistant',
+        content: result.text,
+        meta: { kind: 'chat', jobId: job.id }
+      })
+    }
+    return finishJob(job.id, {
+      state: 'done',
+      step: '',
+      payload: { answer: result.text },
+      watchdogAt: 0
+    })
+  } finally {
+    revisions.flush()
   }
-  return finishJob(job.id, {
-    state: 'done',
-    step: '',
-    payload: { answer: result.text },
-    watchdogAt: 0
-  })
 }
 
 /** 每 8 章自动排一次跨章审计（M4；去重：同书已有在途/待跑 audit 不重复排） */

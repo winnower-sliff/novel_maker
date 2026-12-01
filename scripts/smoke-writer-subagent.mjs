@@ -463,7 +463,7 @@ try {
     ok(
       miss?.meta?.ok === false &&
         miss?.meta?.summary === '改稿未命中原句' &&
-        fixed?.meta?.summary === '改了 3 处' &&
+        fixed?.meta?.summary === '改了 3 处，复检通过' &&
         fixed?.meta?.ok === true &&
         recheck?.meta?.summary === '本章写完，自检通过' &&
         receiptCard?.meta?.summary === '回执已交',
@@ -634,7 +634,7 @@ try {
     )
   }
 
-  // ── ② 超轮：写手一直不改、也不交回执 → 退回两次用完带着报告 → 跑满 12 轮 → 带报告入书 ──
+  // ── ② 超轮：写手一直不改、也不交回执 → 退回两次用完带着报告 → 跑满 16 轮 → 带报告入书 ──
   const callsBefore = stub.writerCalls
   push(
     'main',
@@ -645,7 +645,7 @@ try {
   push(
     'writer',
     call('submit_draft', { text: DRAFT }),
-    ...Array.from({ length: 11 }, () => call('submit_draft', { done: true }))
+    ...Array.from({ length: 15 }, () => call('submit_draft', { done: true }))
   )
   const jobB = await waitJob(
     (await invoke('job:startWrite', book.id)).id,
@@ -655,10 +655,10 @@ try {
   detail = await invoke('book:get', book.id)
   const ch2 = await invoke('chapter:get', detail.chapters[1].id)
   ok(
-    stub.writerCalls - callsBefore === 12 &&
+    stub.writerCalls - callsBefore === 16 &&
       ch2.content === DRAFT &&
       ch2.summary === '主智能体自己补写的纪要。',
-    `写手跑满 12 轮没有回执：带报告入书，纪要用主智能体传的（写手调用 ${stub.writerCalls - callsBefore} 次）`
+    `写手跑满 16 轮没有回执：带报告入书，纪要用主智能体传的（写手调用 ${stub.writerCalls - callsBefore} 次）`
   )
   const resB = resultsOf(mainReqs()).find((t) => t.includes('《超轮之章》写手交稿')) ?? ''
   ok(

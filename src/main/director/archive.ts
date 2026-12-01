@@ -46,6 +46,31 @@ const ALIAS_MAX = 12
 const NON_HAN = /[^\p{Script=Han}]/u
 /** 模型按提示答「无」＝这个人本章只叫本名：不是称呼，也不必留痕 */
 const NO_ALIAS = new Set(['无', '没有', '无别称', '本名'])
+/**
+ * 不像称呼的字样：指示代词、泛指描述、带「的」的短语。
+ * 线上实锤（2026-12-01）：菲林→年轻外乡人 / 铜级 / 老手，梅露→淡青的 / 小东西 / 那团淡青 / 胶体，伊莉丝→这女人——
+ * 模型把「怎么描述这个人」当成了「怎么称呼这个人」，别称拿去匹配满篇误中。
+ */
+const NOT_A_CALLING =
+  /这|那|哪|每|各|别的|其他|其余|另外|什么|谁|的|了|着|过|之|般|些|们|^某|年轻|年幼|年迈|年老|年长|年少|团|球|东西|女人|男人|女子|男子|女生|男生|家伙/
+/** 头衔称谓类称呼（含「姓 + 称谓」「老 X」里的 X 本身）：姐 / 哥 / 兄 / 爷 / 太太 / 先生 / 大人 / 探长 / 老板 / 圣女 等 */
+const CALLING_TITLE =
+  /(?:姐|哥|兄|弟|妹|爷|奶|婆|公|叔|婶|舅|姨|嫂|姑|娘|太太|夫人|先生|女士|小姐|少爷|公子|姑娘|兄台|贤弟|老弟|老哥|老兄|老丈|老者|老汉|老翁|老头|老人家|后生|小子|陛下|殿下|皇上|皇后|太子|公主|王妃|王爷|侯爷|大人|长官|阁下|前辈|晚辈|探长|船长|大副|老板|掌柜|伙计|小二|师傅|师父|师叔|师伯|师弟|师妹|师兄|师姐|徒弟|弟子|长老|教主|圣女|圣子|主教|神父|祭司|修女|骑士|剑士|战士|法师|弓手|盗贼|刺客|佣兵|猎人|渔夫|船夫|艄公|梢公|梢婆|农妇|农夫|铁匠|账房|大夫|郎中|道人|和尚|尼姑|道士|真人|仙人|将军|元帅|统领|队长|士兵|卫兵|门卫|侍女|丫鬟|丫头|管家|仆人|婢女|书童|随从|侍卫|护卫|镖师|镖头|乞丐|叫花子|少年|少女|高人|异人|老师|医生|护士|同学|搭档|助手|部下|侍从|仆从|领主|城主|堡主|帮主|堂主|舵主|门主|宗主|族长|村长|镇长|皇帝|国王|女王|大公|公爵|侯爵|伯爵|子爵|男爵|爵士|侠客)$/
+/** 诨名：两三个字 + 常见的诨名尾字（断刀客 / 笑面虎 / 白衣郎） */
+const CALLING_NICKNAME = /^(?:[\u{4e00}-\u{9fff}]{1,3})(?:客|侠|圣|神|魔|鬼|王|君|郎|士|仙|怪)$/u
+
+/** 「老 X / 小 X / 大 X / 阿 X」里的前缀字：拿它当「含本名的字」会让「老手」对「老周」成立，比对前先剥掉 */
+const CALLING_AFFIX = /^[老小大阿]/
+
+/**
+ * 一个字样像不像「对这个人的称呼」：含本名的字（三娘 ⊂ 柳三娘、顾某、老周），或是头衔称谓 / 诨名；
+ * 泛指描述与指示代词一律不算。别称是检索线索，记错了满篇误中，宁可漏记。
+ */
+export function aliasLooksLikeCalling(alias: string, name: string): boolean {
+  if (NOT_A_CALLING.test(alias)) return false
+  if ([...name.replace(CALLING_AFFIX, '')].some((ch) => alias.includes(ch))) return true
+  return CALLING_TITLE.test(alias) || CALLING_NICKNAME.test(alias)
+}
 /** 日志留痕时引用原句的上限 */
 const LOG_QUOTE_MAX = 120
 
@@ -109,6 +134,7 @@ ${LEARNED_RULES}
 - 任务里列了「本章出场」的人物（正文里出现了本名或已有又称），逐个报出本章正文里对他们的称呼：${ALIAS_KINDS}。同一个人可能有几个称呼，都要报，不要只报第一个。
 - 每条 {"character":"人物表里的名字","alias":"正文里的称呼"}；这个人本章只叫本名的，写一条 {"character":"柳三娘","alias":"无"}。出场名单漏掉的、正文里确实出场的人物也一样要报。
 - alias 必须是本章正文里逐字出现的字样、至少两个汉字，不带省略号或破折号，系统会核对，对不上的丢弃。
+- 只报「称呼」——别人叫他 / 她什么：名字的一部分（三娘）、姓或名 + 称谓（顾先生 / 老周）、头衔（探长 / 圣女）、诨名。「怎么描述这个人」不是称呼：「年轻外乡人」「淡青的」「那团淡青」「这女人」「铜级」「老手」这类泛指描述、指示代词、等级 / 形容词一律不要报，系统也会丢掉。
 - 一个称呼对应人物表里几个人时各记各的，不必判断归属。`
 
 const KNOWLEDGE_JSON_HINT =
@@ -150,12 +176,38 @@ const KNOWLEDGE_NAME_TASK_EXAMPLES = `正例：顾某自报「字号长风」，
 const active = new Set<string>()
 const inflight = new Map<string, Promise<void>>()
 const failedAt = new Map<string, number>()
+let sweptEpoch = -1
+
+/**
+ * 存量别称一次性清理（每个库清一次：启动时与每次换库后）：按 aliasLooksLikeCalling 把不像称呼的删掉，逐条留痕。
+ * 修复前记下的「年轻外乡人 / 这女人 / 铜级」拿去匹配满篇误中，只删不像称呼的，像称呼的一个不动。
+ */
+export function sweepLegacyAliases(): void {
+  const epoch = dbEpoch()
+  if (sweptEpoch === epoch) return
+  sweptEpoch = epoch
+  let removed = 0
+  for (const c of store.listAllCharacters()) {
+    if (!c.aliases.length) continue
+    const keep = c.aliases.filter((a) => aliasLooksLikeCalling(a, c.name))
+    if (keep.length === c.aliases.length) continue
+    for (const a of c.aliases)
+      if (!keep.includes(a)) {
+        removed++
+        console.log(`[archive] 清理存量别称：${c.name}→${a}（不像称呼：泛指描述 / 指示代词）`)
+      }
+    store.replaceCharacterAliases(c.id, keep)
+  }
+  if (removed) console.log(`[archive] 存量别称清理完毕：共删 ${removed} 个不像称呼的`)
+}
 
 /**
  * 新章入书后 / 取写作上下文后调用：把本线还没抽过（或改过稿）的章补上事件。
  * 后台执行，失败只记日志；同一条线同一时刻只跑一个循环。
+ * 恢复过备份（换了库）之后这里也是第一道入口：顺手把那个库里的存量别称清一次。
  */
 export function scheduleEventExtraction(lineId: string): void {
+  sweepLegacyAliases()
   if (active.has(lineId)) return
   if (Date.now() - (failedAt.get(lineId) ?? 0) < FAIL_COOLDOWN_MS) return
   active.add(lineId)
@@ -677,6 +729,8 @@ function parseAliases(
       dropped.push(`${name}→${alias}（不是纯汉字，像是带省略号 / 破折号的残词）`)
     else if (rosterSet.has(alias)) dropped.push(`${name}→${alias}（是人物表里的本名）`)
     else if (!content.includes(alias)) dropped.push(`${name}→${alias}（本章正文里没有这个字样）`)
+    else if (!aliasLooksLikeCalling(alias, name))
+      dropped.push(`${name}→${alias}（不像称呼：泛指描述 / 指示代词）`)
     else if (!seen.has(`${name}\u0000${alias}`)) {
       seen.add(`${name}\u0000${alias}`)
       out.push({ name, alias })

@@ -23,6 +23,8 @@ import { dataDir } from './paths.js'
  *   不是人物的所知，所以整份跟着人物副本走（分叉时不按分叉点截断）
  * - books.style_profile: 文风画像（JSON；'' = 还没有）。每本书一份：确定性统计 + 模型提炼的要点，
  *   巩固任务时刷新，给写作子智能体与审读当「本书既有文风」的参照，不覆盖作者的文风设置
+ * - chapter_versions: 改稿留底。每次替换章正文（agent 改稿 / 改章任务 / 恢复旧版）之前把旧版整份留下
+ *   （章题 / 正文 / 纪要 + 原因），每章只留最近 30 版；挂章节 id，各线共享祖先章的留底
  */
 
 let db: DatabaseSync | null = null
@@ -32,7 +34,8 @@ let db: DatabaseSync | null = null
 // 3：events / character_knowledge / archive_marks 三张新表（全书档案：事件时间线与人物已知清单）
 // 4：characters 加 aliases（人物别称）
 // 5：archive_marks 加 summary_hash / summary_prev（纪要校对指纹与旧纪要留痕），books 加 style_profile（文风画像）
-const SCHEMA_VERSION = 5
+// 6：chapter_versions 加 title / summary（改稿留底：旧版的章题与纪要一并留下，可列出与恢复）
+const SCHEMA_VERSION = 6
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS books (
@@ -87,6 +90,8 @@ CREATE TABLE IF NOT EXISTS chapter_versions (
   content TEXT NOT NULL,
   reason TEXT DEFAULT '',
   word_count INTEGER DEFAULT 0,
+  title TEXT NOT NULL DEFAULT '',
+  summary TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL
 );
 
@@ -337,6 +342,13 @@ function migrate(d: DatabaseSync): void {
     d.exec("ALTER TABLE archive_marks ADD COLUMN summary_hash TEXT NOT NULL DEFAULT ''")
   if (!markCols.has('summary_prev'))
     d.exec("ALTER TABLE archive_marks ADD COLUMN summary_prev TEXT NOT NULL DEFAULT ''")
+  // 改稿留底（智能体健壮性修复）：v5 之前的 chapter_versions 只有正文；补章题与纪要，旧版才能原样恢复。
+  // 存量行两列都是 ''：恢复这样的旧版时章题与纪要保持现值不动
+  const versionCols = tableCols('chapter_versions')
+  if (!versionCols.has('title'))
+    d.exec("ALTER TABLE chapter_versions ADD COLUMN title TEXT NOT NULL DEFAULT ''")
+  if (!versionCols.has('summary'))
+    d.exec("ALTER TABLE chapter_versions ADD COLUMN summary TEXT NOT NULL DEFAULT ''")
 }
 
 /** 灾难恢复快照（删书/删线前调用，D4）。VACUUM INTO 不覆盖已存在文件——文件名带时分秒，同秒冲突加序号 */

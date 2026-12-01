@@ -253,7 +253,7 @@ try {
     '新表 events / character_knowledge / archive_marks 就位',
     ['events', 'character_knowledge', 'archive_marks'].every((t) => tables.includes(t))
   )
-  ok('结构版本号升到 5', db.prepare('PRAGMA user_version').get().user_version === 5)
+  ok('结构版本号升到 6', db.prepare('PRAGMA user_version').get().user_version === 6)
   ok(
     '人物表补了别称列 aliases，存量人物起初没有别称',
     db
@@ -1586,8 +1586,8 @@ try {
   raw3.close()
   const db4 = dbMod.getDb()
   ok(
-    'v3 → v5：版本号 5、别称列就位、书 / 线 / 章 / 人物 / 事件 / 所知 / 抽取记录一行不少、升级前又留了快照',
-    db4.prepare('PRAGMA user_version').get().user_version === 5 &&
+    'v3 → v6：版本号 6、别称列就位、书 / 线 / 章 / 人物 / 事件 / 所知 / 抽取记录一行不少、升级前又留了快照',
+    db4.prepare('PRAGMA user_version').get().user_version === 6 &&
       db4
         .prepare('PRAGMA table_info(characters)')
         .all()

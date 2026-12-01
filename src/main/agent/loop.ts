@@ -19,6 +19,7 @@ import {
 import { applyRevisePlan, genRevisePlan, type ReviseApplied } from '../director/steps.js'
 import { noteRevisedChapter } from '../director/storyRecap.js'
 import { lintChapter, stripHtmlComments } from '../lint.js'
+import { salvageTruncatedString } from '../llmOpenai.js'
 import * as store from '../store.js'
 import {
   execTool,
@@ -97,6 +98,11 @@ export interface LoopOpts {
   tools: ToolDef[]
   /** 场景：写章（有 commit 链）或自由（无 commit） */
   mode: 'chapter' | 'free'
+  /**
+   * 作者本轮的原话（free 模式的点名闸用）：不传时拿任务指令本身当作者的话。
+   * 聊天里 revise_chapter 只在作者本轮点名改稿时执行，没人要求就拒掉
+   */
+  authorText?: string
   maxTurns?: number
   /** 覆盖系统提示（子智能体用自己的提示；默认导演人格 agentSystem） */
   system?: string
@@ -133,6 +139,11 @@ export interface LoopOpts {
     chapter: { id: string; title: string; wordCount: number; orderNo: number; content: string },
     extra: { summary: string; quickActions: Array<{ label: string; instruction: string }> }
   ) => void
+  /**
+   * 改稿成功后回调（jobs.ts 注入：同一任务里多次改稿只在任务结束时各刷新一次，去抖）。
+   * 不传时改完立即刷新（纪要重写 / 梗概合并 / 事件重抽）
+   */
+  onChapterRevised?: (chapterId: string) => void
   /** 意图动作（free 模式对话驱动；jobs.ts 注入避免循环依赖） */
   actions?: {
     startChapter?: (directionHint?: string) => string
@@ -164,8 +175,11 @@ export function interceptorDefs(mode: 'chapter' | 'free'): ToolDef[] {
     },
     {
       name: 'revise_chapter',
-      description:
-        '改已有章，直接替换旧版不留档。默认局部替换：先 read_chapter 读原文，把要改处直接给 edits（find=原文逐字引文，replace=改后文本，空串=删除；未点名处一字不动）。作者明确要求推倒重写时传 brief（整章重写的修改要求），由写作子智能体重写。只给 instruction 时由模型出改稿方案兜底，命中率不如自己给 edits。',
+      description: `改已有章，替换旧版（旧版自动留底，可列出与恢复）。默认局部替换：先 read_chapter 读原文，把要改处直接给 edits（find=原文逐字引文，replace=改后文本，空串=删除；未点名处一字不动）。作者明确要求推倒重写时传 brief（整章重写的修改要求），由写作子智能体重写。只给 instruction 时由模型出改稿方案兜底，命中率不如自己给 edits。${
+        mode === 'free'
+          ? '只在作者本轮明确要求改稿时调用：作者没要求时先给建议与示例、等作者点名，系统会拒掉没被要求的改稿。'
+          : ''
+      }`,
       input_schema: {
         type: 'object',
         properties: {
@@ -435,9 +449,9 @@ function agentSystem(book: Book, lineId: string, mode: 'chapter' | 'free'): stri
 - 查不到就明说「书里还没写到」或「我不确定」，并告诉作者怎么核实；不许编细节圆场。
 - 作者表达的长期偏好（文风、节奏、口味、禁忌、终局方向）必须落库，不能只聊不记：当轮用 save_card 存成钉选卡（pinned=true、kind=custom、标题写明是作者偏好如「作者口味：不要感情线」、内容写进 authorText），之后每章写作都会带上；能进书配置的（文风/红线/正负词）同时用 update_book_config 写进去。
 - 你没有 commit_chapter/write_chapter_draft 权限（写新章走「写下一章」流程，由写章任务里的主智能体自主定走向）。
-- 作者要在已有章上改稿→revise_chapter：局部修改先 read_chapter 读原文，把要改处直接给 edits（原文→改后）；作者明确要求推倒重写才传 brief，由写作子智能体整章重写。维护设定/人物/伏笔/红线/正负词→对应工具。
+- 作者要在已有章上改稿→revise_chapter：局部修改先 read_chapter 读原文，把要改处直接给 edits（原文→改后）；作者明确要求推倒重写才传 brief，由写作子智能体整章重写。作者本轮没有要求改稿时不要动手：先给建议与示例，等作者点名（系统会拒掉没被要求的改稿）。维护设定/人物/伏笔/红线/正负词→对应工具。
 - 作者要写新章→直接调 propose_chapter（可带方向提示）排进写章队列，并告诉作者「已开章」；界面上没有「写下一章」按钮，不要让作者去找。
-- 承诺即执行：凡对作者说「这就改/马上改/现在就动手」，必须在同一轮调用对应工具完成，只说不做是违规；改不动就明说原因，不许空头承诺。`
+- 承诺即执行：凡对作者说「这就改/马上改/现在就动手」，必须在同一轮调用对应工具完成，只说不做是违规；改不动就明说原因，不许空头承诺。反过来，别把问句、建议或等作者拍板的报告说成承诺——要作者拿主意的就直接问，不要先说「我就改」再等回复。`
   // 稳定内容在前、每章都变的记忆简报在后（DeepSeek 前缀缓存按前缀整体命中）
   return `${directorPersona()}
 
@@ -470,7 +484,104 @@ const READ_DRAFT_DEFAULT = 2000
 const READ_DRAFT_MAX = 8000
 
 /** 即时执行承诺信号：这就改/马上删/现在就写…（拦「光说不练」：承诺了却不在本轮调工具） */
-const ACT_NOW_RE = /(这就|现在就|马上|立刻|立即)[^。！？!?\n]{0,10}(改|删|建|写|加|换|存|更新|动)/
+const ACT_NOW_RE = /(这就|现在就|马上|立刻|立即)[^。！？!?\n]{0,10}(改|删|建|写|加|换|存|更新|动)/g
+const SENTENCE_END = /[。！？!?\n]/
+/** 问句的征询词（所在句以问号收尾也算） */
+const QUESTION_RE = /要不要|是否|能否|能不能|可不可以|可否|还是|需要[^。\n]{0,12}吗|吗\s*$|吗[，,]/
+/** 举例 / 假设：句前有这些词，承诺只是打个比方 */
+const EXAMPLE_RE = /(比如|例如|譬如|比方|就像|像是|诸如)[^。！？!?\n]{0,30}$/
+/** 承诺前紧挨着否定（我没说要现在就改 / 不用马上动）：不是承诺。单字否定词只在句首才算（「错别字」「非常」里的不算） */
+const NEGATED_RE =
+  /(?:不用|不必|不想|不要|不能|不该|不会|不准|不许|不可|不再|不是要|并非|并没|没有|没说|没打算|无需|无须|暂不|先不|非得)[^，。！？!?\n]{0,4}$|(?:^|[，。！？!?\s])(?:不|别|没|未|勿|莫|无|非)[^，。！？!?\n]{0,4}$/
+/** 等作者拍板的报告：出了报告本就该等作者决定，不是光说不练 */
+const REPORT_RE =
+  /(请你|你来|由你|等你|你决定|你拍板|请再)[^。！？!?\n]{0,16}(决定|拍板|选|确认|定夺|回复)|(?:^|\n)\s*(?:结论|复查|建议|报告|复核|检查结果|诊断|方案)[^。\n]{0,8}[:：]/
+/** 被追问后的抗议（上一条是问句 / 没有承诺）：再追就是逼它编个操作出来 */
+const PROTEST_RE =
+  /没有(?:说过|承诺|要|打算|说要|要执行)|(?:并|也|却|其实)没(?:有)?(?:承诺|打算|要)|并未承诺|并非承诺|不是承诺|不算承诺|上一(?:条|句|个回复)[^。\n]{0,10}(?:是问句|是在问|在提问|是询问|只是问|是提问)|(?:只是|仅仅是|不过是在)(?:询问|提问|问一下|问句)|(?:我)?这是?在问|是(?:个|一句)问句/
+
+/** 承诺所在的句子：起止下标（不含分隔符）与紧跟的分隔符 */
+function sentenceRange(text: string, at: number): { start: number; end: number } {
+  let start = at
+  while (start > 0 && !SENTENCE_END.test(text[start - 1] ?? '')) start--
+  let end = at
+  while (end < text.length && !SENTENCE_END.test(text[end] ?? '')) end++
+  return { start, end }
+}
+
+/** 这一处是不是落在引号 / 书名号里（引用别人的话，不是自己在承诺） */
+function insideQuote(text: string, at: number): boolean {
+  let depth = 0
+  let ascii = 0
+  for (let i = 0; i < at; i++) {
+    const c = text[i] ?? ''
+    if (c === '"') ascii++
+    else if ('‘“「『《'.includes(c)) depth++
+    else if ('’”」』》'.includes(c)) depth = Math.max(0, depth - 1)
+  }
+  return ascii % 2 === 1 || depth > 0
+}
+
+/**
+ * 回复里有没有「承诺了却没动手」的句子（拦「光说不练」）：返回第一处没被排除的承诺片段，没有则 null。
+ * 排除（2026-12-01 线上实锤：复查报告与误触后的问句都被追问过，模型被逼得自行改了 6 章）：
+ * 片段在引号 / 书名号里；所在句是问句；句前有「比如 / 例如」；紧挨着否定；整条是等作者拍板的报告。
+ */
+export function promiseToAct(text: string): string | null {
+  if (!text.trim() || REPORT_RE.test(text)) return null
+  for (const m of text.matchAll(ACT_NOW_RE)) {
+    const at = m.index ?? 0
+    if (insideQuote(text, at)) continue
+    const { start, end } = sentenceRange(text, at)
+    const sentence = text.slice(start, end)
+    if (/[？?]/.test(text[end] ?? '') || QUESTION_RE.test(sentence)) continue
+    const before = sentence.slice(0, at - start)
+    if (EXAMPLE_RE.test(before) || NEGATED_RE.test(before)) continue
+    return m[0]
+  }
+  return null
+}
+
+/** 被追问后的抗议（没有承诺 / 上一条是问句）：不再追第二次 */
+export function isPromiseProtest(text: string): boolean {
+  return PROTEST_RE.test(text)
+}
+
+/** 作者点名改稿的祈使词：单字动词带上下文限定（「写清楚」「换个说法」不算点名） */
+const REVISE_VERB_RE =
+  /改|替换|删除|删掉|删了|删一段|删第|调整|重写|修(?:改|正|一下|一版)|换(?:成|掉|了)|去掉|去除|清(?![新爽脆晨醒晰澄单点楚了着过的地]|一色|$|[，。！？!?,\s])|统一|完善|优化|润色|落实|精简|扩写|压缩|修订|校正/g
+/** 祈使词前紧挨着否定（不用改 / 别删 / 先不换）：不是点名。单字否定词只在句首才算（「错别字」的别不算） */
+const VERB_NEGATED_RE =
+  /(?:不用|不必|不想|不要|不能|不该|不会|不准|不许|不可|无需|无须|暂不|先不)[^，。！？!?\n]{0,3}$|(?:^|[，。！？!?\s])(?:不|别|没|未|勿|莫)[^，。！？!?\n]{0,3}$/
+/** 纯选项回复开头的口气词（就 / 那就 / 选 / 按 / 用…）与剩下的选项体（bba / 1,2,3 / 第二种 / a和c） */
+const CHOICE_HEAD_RE =
+  /^\s*(?:就|那|那就|好的?|行|嗯+|可以|同意|执行|照做|都)?\s*(?:选|要|按|用)?\s*(?:方案|选项)?\s*/
+const CHOICE_BODY_RE =
+  /^[第a-hA-H0-9一二三四五六七八九十,，、\s和与及.．]+(?:个|项|条|种)?(?:方案|选项)?(?:吧|就行|好了|可以|都行)?[。.!！]?\s*$/
+/** 只表示同意的短回复（好的 / 可以 / 执行） */
+const ASSENT_RE = /^(?:好的?|行|嗯+|可以|同意|执行|照做|就这么办|按你说的(?:办)?|都行)[。.!！]?$/
+/** 上一条回复摆了带编号 / 字母的改稿方案 */
+const OPTION_MARK_RE =
+  /(?:^|\n)\s*(?:[A-H][.、．)）]|[一二三四五六七八九十][.、．)）]|\d{1,2}[.、．)）])/
+/** 上一条回复里有改稿类措辞（还要同时摆了编号 / 字母选项或「建议」才算改稿方案） */
+const REVISE_PLAN_RE = /改|替换|删|去掉|去除|清|重写|润色|调整|修订|精简|统一/
+
+/**
+ * 聊天里作者本轮有没有点名要改稿（点名闸：没人要求就不动稿，这不是新增确认步骤）。
+ * ① 作者本轮的话带改稿祈使词；② 作者用纯选项（bba / 1,2,3）或「好的 / 执行」回复上一条摆了改稿方案的报告。
+ */
+export function authorAskedRevision(authorText: string, previousReply: string): boolean {
+  const ask = authorText.trim()
+  if (!ask) return false
+  for (const m of ask.matchAll(REVISE_VERB_RE)) {
+    if (!VERB_NEGATED_RE.test(ask.slice(0, m.index ?? 0))) return true
+  }
+  if (ask.length > 12 || !REVISE_PLAN_RE.test(previousReply)) return false
+  const body = ask.replace(CHOICE_HEAD_RE, '')
+  if (/[a-hA-H0-9一二三四五六七八九十]/.test(body) && CHOICE_BODY_RE.test(body))
+    return OPTION_MARK_RE.test(previousReply)
+  return ASSENT_RE.test(ask) && (OPTION_MARK_RE.test(previousReply) || /建议/.test(previousReply))
+}
 
 /** 调查员可用工具：只读类 + finish */
 function researchTools(): ToolDef[] {
@@ -524,8 +635,11 @@ export interface SubagentHost {
   say?: LoopOpts['say']
 }
 
-/** 调查翻十几轮资料、写手分段交稿带两轮回改都够用；再多多半是在打转 */
-const SUBAGENT_MAX_TURNS = 12
+/**
+ * 子智能体的轮数上限：调查翻十几轮资料够用；写手分段交稿带两轮退回回改、中间还要读人设与前文，
+ * 12 轮实锤不够（第 7 章：5 段交稿 + 2 次读 + 2 次退回就跑满，回执都没交）——给到 16
+ */
+const SUBAGENT_MAX_TURNS = { research: 12, write: 16 } as const
 const SUBAGENT_LABEL = { research: '调查员', write: '写作子智能体' } as const
 
 /**
@@ -557,7 +671,7 @@ async function runSubagent(spec: SubagentSpec, host: SubagentHost): Promise<Loop
     history: [],
     tools: spec.tools,
     mode: 'free',
-    maxTurns: SUBAGENT_MAX_TURNS,
+    maxTurns: SUBAGENT_MAX_TURNS[spec.kind],
     system: spec.system,
     slot: spec.slot,
     maxTokens: spec.maxTokens,
@@ -567,9 +681,9 @@ async function runSubagent(spec: SubagentSpec, host: SubagentHost): Promise<Loop
     onProgress: host.onProgress,
     subagent: { intercept: spec.intercept }
   })
-  if (child.turns >= SUBAGENT_MAX_TURNS) {
+  if (child.turns >= SUBAGENT_MAX_TURNS[spec.kind]) {
     console.warn(
-      `[agent] jobId=${host.jobId} ${SUBAGENT_LABEL[spec.kind]}跑满 ${SUBAGENT_MAX_TURNS} 轮`
+      `[agent] jobId=${host.jobId} ${SUBAGENT_LABEL[spec.kind]}跑满 ${SUBAGENT_MAX_TURNS[spec.kind]} 轮`
     )
   }
   return child
@@ -638,6 +752,26 @@ export async function runAgentLoop(opts: LoopOpts): Promise<LoopResult> {
   const historyLen = opts.history.length
   let taskNote = '' // 并入 task 消息尾部的历次〔前情工作纪要〕
   const signal = opts.signal
+  // 点名闸的材料：作者本轮的话，以及模型上一轮的全部回复（作者用纯选项回复时看它有没有摆改稿方案；
+  // 一轮里白话与 finish 的收尾是两条消息，只看最后一条会漏掉前面的报告正文）
+  const gateApplies = mode === 'free' && !opts.subagent
+  const authorAsk = (opts.authorText ?? (gateApplies ? task : '')).trim()
+  const lastReply: string[] = []
+  for (let i = opts.history.length - 1; i >= 0; i--) {
+    const m = opts.history[i]
+    if (m?.role !== 'assistant') break
+    const c = m.content
+    lastReply.unshift(
+      typeof c === 'string'
+        ? c
+        : c
+            .filter((b): b is Extract<ContentBlock, { type: 'text' }> => b.type === 'text')
+            .map((b) => b.text)
+            .join('\n')
+    )
+  }
+  const previousReply = lastReply.join('\n')
+  const reviseNamed = authorAskedRevision(authorAsk, previousReply)
   // 派子智能体时的宿主：取消信号、喂狗、进度与工具卡出口都挂在父任务上
   const subHost: SubagentHost = {
     jobId,
@@ -694,7 +828,10 @@ ${rows}
     messages[historyLen + 1] = { role: 'user', content: `${task}${taskNote}` }
   }
 
-  let truncNudges = 0 // 思考耗尽输出预算的补救次数（实锤：deepseek thinking 吃满 8192 token，正文/工具全空静默退出）
+  let truncNudges = 0 // 截断补救次数（思考占满导致空响应、工具参数被截断都计入）：之后各轮输出预算翻倍
+  let emptyNudges = 0 // 其中「思考占满、正文全空」推提示的次数（实锤：deepseek thinking 吃满 8192 token，正文/工具全空静默退出）
+  /** 同一工具连续被截断的次数（解析成功即清零）：连续 2 次就不再让它原样重发，要求拆分 */
+  const truncatedStreak = new Map<string, number>()
   let promiseNudges = 0 // 「光说不练」补救次数（实锤：白话承诺「这就改」但本轮无 tool_use，纯文本路径直接结束任务）
   /** 回灌 assistant 历史：思考模式开着时把这一轮的思考链一并带上（DeepSeek 带工具续轮的硬性要求）；思考关闭不带 */
   const assistantMessage = (content: ChatMessage['content'], thinking?: string): ChatMessage =>
@@ -749,11 +886,12 @@ ${rows}
       messages.push(assistantMessage(blocks, res.thinking))
     }
     if (!res.toolUses.length) {
-      if (!res.text.trim() && res.stopReason === 'max_tokens' && truncNudges < 2) {
+      if (!res.text.trim() && res.stopReason === 'max_tokens' && emptyNudges < 2) {
         // 输出预算被思考耗尽（finish=length、无正文无工具）：不静默退出，推提示让模型直接作答
+        emptyNudges++
         truncNudges++
         console.warn(
-          `[agent] jobId=${jobId} 第 ${turn + 1} 轮输出被截断（思考占满 max_tokens），第 ${truncNudges} 次补救`
+          `[agent] jobId=${jobId} 第 ${turn + 1} 轮输出被截断（思考占满 max_tokens），第 ${emptyNudges} 次补救`
         )
         messages.push({
           role: 'user',
@@ -763,27 +901,40 @@ ${rows}
         continue
       }
       if (!res.text.trim() && res.stopReason === 'max_tokens') {
-        console.warn(`[agent] jobId=${jobId} 截断补救 ${truncNudges} 次后仍空响应，放弃`)
+        console.warn(`[agent] jobId=${jobId} 截断补救 ${emptyNudges} 次后仍空响应，放弃`)
         return {
           text: '（这轮回复被截断了：模型的思考占满输出上限，重试两次仍未产出。请把指令拆小一点再发，或稍后再试。）',
           turns: turn + 1,
           chaptersCommitted
         }
       }
-      // 光说不练检测：本轮承诺执行（这就改/马上删…）却没带任何工具调用——不放过，逼一轮
-      if (res.text.trim() && promiseNudges < 2 && ACT_NOW_RE.test(res.text)) {
-        promiseNudges++
-        console.warn(
-          `[agent] jobId=${jobId} 第 ${turn + 1} 轮口头承诺执行但未调工具，第 ${promiseNudges} 次追问`
-        )
-        // 承诺原文先进历史，否则模型只看到「你刚才承诺了」却不知道自己承诺了什么
-        messages.push(assistantMessage(res.text.trim(), res.thinking))
-        messages.push({
-          role: 'user',
-          content:
-            '（系统提示：你刚才口头承诺要执行操作，但本轮没有调用任何工具。现在要么立即调用对应工具执行，要么向作者明确说明为什么暂不执行——禁止空头承诺。）'
-        })
-        continue
+      // 光说不练检测：本轮承诺执行（这就改/马上删…）却没带任何工具调用——不放过，逼一轮。
+      // 问句、报告、举例、引号里的承诺都不算（promiseToAct）；被追问后回「没有承诺 / 上一条是问句」也不再追第二次
+      if (res.text.trim() && promiseNudges < 2) {
+        const promise = promiseToAct(res.text)
+        if (promise && promiseNudges > 0 && isPromiseProtest(res.text)) {
+          console.warn(
+            `[agent] jobId=${jobId} 第 ${turn + 1} 轮模型说明上一条不是承诺（不再追问），按原回复收尾`
+          )
+          messages.push(assistantMessage(res.text.trim(), res.thinking))
+          return { text: finishText || '（导演没有说话）', turns: turn + 1, chaptersCommitted }
+        }
+        if (promise) {
+          promiseNudges++
+          console.warn(
+            `[agent] jobId=${jobId} 第 ${turn + 1} 轮口头承诺「${promise}」但未调工具，第 ${promiseNudges} 次追问`
+          )
+          // 承诺原文先进历史，否则模型只看到「你刚才承诺了」却不知道自己承诺了什么
+          messages.push(assistantMessage(res.text.trim(), res.thinking))
+          messages.push({
+            role: 'user',
+            content:
+              mode === 'free'
+                ? '（系统提示：你刚才口头承诺要执行操作，但本轮没有调用任何工具。若确实有待执行的承诺，现在直接调用对应工具完成；若上一条其实没有承诺、只是提问或给建议，就用一句话等作者确认，不要再重复承诺。）'
+                : '（系统提示：你刚才口头承诺要执行操作，但本轮没有调用任何工具。现在要么立即调用对应工具执行，要么向作者明确说明为什么暂不执行——禁止空头承诺。）'
+          })
+          continue
+        }
       }
       return { text: finishText || '（导演没有说话）', turns: turn + 1, chaptersCommitted }
     }
@@ -795,12 +946,41 @@ ${rows}
       throwIfAborted() // 已取消：本轮剩余工具不再执行
       let result: ToolResult
       if (tu.inputError || typeof tu.input !== 'object' || tu.input === null) {
-        result = {
-          ok: false,
-          summary: `${tu.name} 参数无效`,
-          data: `参数 JSON ${tu.inputError === 'truncated' ? '被截断' : '解析失败'}，请重发完整参数`
+        // finish 被截断：把已完整的收尾白话前缀取出来当最终回答，不再让模型花 80 秒重发（调查员的 finish 同理）
+        const salvaged =
+          tu.name === 'finish' && tu.inputError === 'truncated'
+            ? salvageTruncatedString(tu.rawInput ?? '', 'message').trim()
+            : ''
+        if (salvaged) {
+          lastFinishMessage = `${salvaged}（回复被截断）`
+          console.warn(
+            `[agent] jobId=${jobId} 第 ${turn + 1} 轮 finish 被截断，取已完整的 ${salvaged.length} 字当最终回答`
+          )
+          result = { ok: true, summary: '收工（回复被截断）', data: '已收尾' }
+        } else if (tu.inputError === 'truncated') {
+          truncNudges++ // 下一轮输出预算翻倍
+          const streak = (truncatedStreak.get(tu.name) ?? 0) + 1
+          truncatedStreak.set(tu.name, streak)
+          console.warn(
+            `[agent] jobId=${jobId} 第 ${turn + 1} 轮工具 ${tu.name} 参数被截断（连续 ${streak} 次）`
+          )
+          result = {
+            ok: false,
+            summary: `${tu.name} 参数被截断`,
+            data:
+              streak >= 2
+                ? `输出又被截断：「${tu.name}」已连续 ${streak} 次因为太长被截断，不要再原样重发。把这次要做的事拆成多次调用（例如 edits 分批、每批改几处；长文本分段给），或把参数精简到能一次输出完。`
+                : '输出被截断（思考过长）：精简思考、直接输出工具调用；参数太长就拆成多次调用。'
+          }
+        } else {
+          result = {
+            ok: false,
+            summary: `${tu.name} 参数解析失败`,
+            data: '参数 JSON 解析失败（不是合法 JSON，也不是截断），请检查格式后重发：字符串里的换行要写成 \\n，正文里的双引号要转义成 \\"，数组与对象要闭合。'
+          }
         }
       } else {
+        truncatedStreak.delete(tu.name)
         try {
           result = await runOne(tu.name, tu.input as Record<string, unknown>)
         } catch (err) {
@@ -1014,6 +1194,15 @@ ${rows}
         const chapterId = String(input.chapterId ?? '')
         const chapter = store.getChapter(chapterId)
         if (!chapter) return { ok: false, summary: '章节不存在', data: `章节 ${chapterId} 不存在` }
+        // 点名闸：聊天里作者本轮没要求改稿就不动稿（拒掉没被要求的改稿，不是新增确认步骤；
+        // 2026-12-01 线上实锤：被追问误伤后模型自行逐章改了 6 章 268 处）
+        if (gateApplies && !reviseNamed) {
+          return {
+            ok: false,
+            summary: '作者本轮没有要求改稿',
+            data: '作者本轮没有要求改稿，这次没有改动任何内容。先给建议与示例，等作者点名要改再调 revise_chapter。'
+          }
+        }
         const instruction = String(input.instruction ?? '')
         const b = store.getBook(bookId) ?? book
         const noHit = (): ToolResult => ({
@@ -1021,16 +1210,22 @@ ${rows}
           summary: '改稿未命中原文',
           data: '修改定位失败：find 引文在原文中找不到，请重新引用原文逐字片段。'
         })
-        /** 局部替换 / 改稿方案落到章上：自检只报告不入闸（字数类指令天然会偏离目标字数） */
+        /** 局部替换 / 改稿方案落到章上：自检只报告不入闸（字数类指令天然会偏离目标字数）；替换前旧版留底 */
+        const reviseReason = `${mode === 'free' ? '聊天' : '写章任务'}改稿（任务 ${jobId}）`
+        /** 改稿后的后台刷新：纪要重写 + 梗概合并、事件时间线重抽（fire-and-forget，失败只记日志）；jobs 层注入了去抖就交给它 */
+        const noteRevised = (): void => {
+          if (opts.onChapterRevised) opts.onChapterRevised(chapterId)
+          else {
+            noteRevisedChapter(chapterId)
+            noteRevisedForArchive(chapterId)
+          }
+        }
         const apply = (applied: ReviseApplied): ToolResult => {
           const clean = stripHtmlComments(applied.next)
           const report = lintChapter(clean, { bannedWords: b.negativeWords })
           throwIfAborted()
-          store.replaceChapterContent(chapterId, clean)
-          // 后台按新正文重写该章纪要，并把前情梗概里涉及本章的说法更正（fire-and-forget，失败只记日志）
-          noteRevisedChapter(chapterId)
-          // 事件时间线与人物所知同样按新正文重抽（fire-and-forget）
-          noteRevisedForArchive(chapterId)
+          store.replaceChapterContent(chapterId, clean, reviseReason)
+          noteRevised()
           const missed = applied.total - applied.applied
           return {
             ok: true,
@@ -1049,7 +1244,7 @@ ${rows}
         // 三条路径：edits 直改 → brief 整章重写（派写手）→ 只给 instruction 时由模型出改稿方案兜底
         const rawEdits: unknown = input.edits
         if (Array.isArray(rawEdits) && rawEdits.length) {
-          // 逐条校验后才落章：缺 replace 的半截 edit 若按「删除」应用，等于悄悄删正文（改章不留旧版）
+          // 逐条校验后才落章：缺 replace 的半截 edit 若按「删除」应用，等于悄悄删正文（旧版虽有留底，也不该这样误删）
           const edits: Array<{ find: string; replace: string }> = []
           for (const e of rawEdits) {
             const find = (e as { find?: unknown } | null)?.find
@@ -1099,9 +1294,8 @@ ${rows}
           }
           const clean = stripHtmlComments(outcome.content)
           throwIfAborted()
-          store.replaceChapterContent(chapterId, clean)
-          noteRevisedChapter(chapterId)
-          noteRevisedForArchive(chapterId)
+          store.replaceChapterContent(chapterId, clean, reviseReason)
+          noteRevised()
           return {
             ok: true,
             summary: `重写《${chapter.title}》`,
