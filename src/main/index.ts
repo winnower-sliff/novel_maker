@@ -2,6 +2,7 @@
 import { dailyBackup } from './backup.js'
 import { initConfig } from './config.js'
 import { connectHost } from './connect.js'
+import { sweepLegacyAliases } from './director/archive.js'
 import { recoverJobsOnBoot, watchdogTick } from './jobs.js'
 import { startServer } from './server.js'
 import { getServerStatus } from './serverState.js'
@@ -16,6 +17,8 @@ async function main(): Promise<void> {
   await startServer()
   // 清理误触「开新书」留下的空草稿书（用户从未发言）
   purgeDraftBooks()
+  // 存量别称一次性清理：修复前记下的泛指描述（「年轻外乡人」「这女人」）拿去匹配满篇误中
+  sweepLegacyAliases()
   // 写作任务恢复：重启前 running 的任务标 failed（W13 可 retry 续跑）+ 看门狗巡检
   recoverJobsOnBoot()
   setInterval(watchdogTick, 60_000).unref()

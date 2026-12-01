@@ -1049,6 +1049,18 @@ export function appendCharacterAliases(
   return added
 }
 
+/** 全部人物副本（各线的都在内）：存量别称清理用，平时按线取人请用 listCharacters */
+export function listAllCharacters(): Character[] {
+  return (getDb().prepare('SELECT * FROM characters').all() as Record<string, unknown>[]).map(
+    rowToCharacter
+  )
+}
+
+/** 整份改写别称（存量清理只删不像称呼的）；不动 updated_at：后台记账不该让人物在列表里「刚被改过」似的往前跳 */
+export function replaceCharacterAliases(id: string, aliases: string[]): void {
+  getDb().prepare('UPDATE characters SET aliases = ? WHERE id = ?').run(JSON.stringify(aliases), id)
+}
+
 export function listForeshadows(lineId: string, status?: ForeshadowStatus): Foreshadow[] {
   const db = getDb()
   let sql = 'SELECT * FROM foreshadows WHERE line_id = ?'

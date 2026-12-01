@@ -75,7 +75,7 @@ const SIDE = [
 
 // ── 桩：按 system 身份行路由 ──────────────────────────────────────────────────
 
-const queues = { main: [], writer: [] }
+const queues = { main: [], writer: [], archive: [] }
 const seen = []
 const stub = { archiveCalls: 0, summaryCalls: 0 }
 const call = (name, args) => ({ toolCalls: [{ name, arguments: args ?? {} }] })
@@ -97,7 +97,11 @@ const llm = createServer((req, res) => {
     const side = SIDE.find(([mark]) => system.includes(mark))
     if (side) {
       item = side[1]
-      if (system.includes(ARCHIVE_MARK)) stub.archiveCalls += 1
+      // 档案抽取可以单独排预设应答（测别称过滤用），没排就用旁路默认
+      if (system.includes(ARCHIVE_MARK)) {
+        stub.archiveCalls += 1
+        if (queues.archive.length) item = queues.archive.shift()
+      }
       if (system.includes('你是章纪要维护员')) stub.summaryCalls += 1
     } else if (system.includes(WRITER_MARK)) {
       item = queues.writer.length ? queues.writer.shift() : '{}'
@@ -585,8 +589,32 @@ try {
   const DRAFT3 = [
     '天快亮时，盐帮的人忽然退出了灯塔。老周从暗门探出头看了看，招手让林岸跟上。两人沿着退潮的滩涂往西走。',
     '走过防波堤，老周忽然停住，指了指前面的水湾：「船在那儿。上了船就别回头。」林岸点头，把断刀收进怀里。',
-    '平底船推开雾气出了港。老周摇橹，林岸坐在船头望着渐渐远去的灯塔。潮水开始上涨，把滩涂上的脚印一个个淹没。'
+    '平底船推开雾气出了港。老周摇橹，断刀客林岸坐在船头望着渐渐远去的灯塔。潮水开始上涨，把滩涂上的脚印一个个淹没。滩涂上有人喊了周叔一声，又低声骂他是个老手带出来的年轻外乡人。'
   ].join(NL2)
+  // 第 3 章入书后的档案抽取：模型把「怎么描述」也当称呼报了，系统只记像称呼的（先等前两章的抽取跑完，别被它们吃掉）
+  await settleBackground(() => stub.archiveCalls)
+  push(
+    'archive',
+    JSON.stringify({
+      events: [
+        {
+          type: 'event',
+          characters: ['林岸', '老周'],
+          place: '外海',
+          desc: '林岸与老周乘船出港。',
+          evidence: '平底船推开雾气出了港。'
+        }
+      ],
+      aliases: [
+        { character: '老周', alias: '周叔' },
+        { character: '老周', alias: '年轻外乡人' },
+        { character: '老周', alias: '老手' },
+        { character: '老周', alias: '外乡人' },
+        { character: '老周', alias: '这女人' },
+        { character: '林岸', alias: '断刀客' }
+      ]
+    })
+  )
   from = seen.length
   push(
     'main',
@@ -610,6 +638,19 @@ try {
     `空段提交直接复检：不再回「这一段是空的」，仍不过就再次退回、改对后复检通过（${wr.map((t) => t.slice(0, 18)).join(' | ')}）`
   )
   ok(writerReqsSince(from).length === 4, '写手 4 轮收工：交稿 1 + 空段复检 1 + 改 1 + 回执 1')
+  // 别称只记像称呼的（第 3 章入书后的后台抽取）
+  await settleBackground(() => stub.archiveCalls)
+  const roster = await invoke('character:list', book.activeLineId)
+  const zhou = roster.find((c) => c.name === '老周')
+  const an = roster.find((c) => c.name === '林岸')
+  ok(
+    JSON.stringify(zhou?.aliases) === JSON.stringify(['周叔']),
+    `别称只记像称呼的：周叔记下，年轻外乡人 / 老手 / 外乡人 / 这女人 不记（实得 ${JSON.stringify(zhou?.aliases)}）`
+  )
+  ok(
+    JSON.stringify(an?.aliases) === JSON.stringify(['断刀客']),
+    `诨名照记（林岸→${JSON.stringify(an?.aliases)}）`
+  )
   await invoke('book:update', book.id, { negativeWords: [] })
 
   // ── ⑧ 真承诺被追问一次后，模型回「没有承诺 / 上一条是问句」→ 不追第二次 ──
@@ -803,6 +844,93 @@ B. 只清这xxx`
   ok(
     store.listChapterVersions(chV5)[0]?.reason.startsWith('恢复前留底'),
     '恢复前现状留底并写明原因'
+  )
+
+  // ── ⑩ 存量别称一次性清理：只删不像称呼的，逐条留痕；纯函数口径 ──
+  const archiveMod = await import(new URL('../dist/main/director/archive.js', import.meta.url))
+  const dirty = [
+    ['菲林', ['年轻外乡人', '外乡人', '铜级', '老手', '小菲']],
+    ['梅露', ['淡青的', '小东西', '那团淡青', '胶体']],
+    ['伊莉丝', ['圣女', '这女人']],
+    ['柳三娘', ['船娘', '三娘', '梢婆']],
+    ['周衡', ['周探长', '这女人', '那家伙']]
+  ]
+  const insChar = db.prepare(
+    "INSERT INTO characters (id, book_id, line_id, name, aliases, created_at, updated_at) VALUES (?, 'book-v5', 'line-v5', ?, ?, 1, 1)"
+  )
+  for (const [name, aliases] of dirty) insChar.run(`c-${name}`, name, JSON.stringify(aliases))
+  const logs = []
+  const origLog = console.log
+  console.log = (...args) => logs.push(args.join(' '))
+  try {
+    archiveMod.sweepLegacyAliases()
+  } finally {
+    console.log = origLog
+  }
+  const aliasesNow = (name) =>
+    JSON.parse(
+      db.prepare('SELECT aliases FROM characters WHERE id = ?').get(`c-${name}`)?.aliases ?? 'null'
+    )
+  ok(
+    JSON.stringify(aliasesNow('菲林')) === JSON.stringify(['小菲']) &&
+      JSON.stringify(aliasesNow('梅露')) === '[]' &&
+      JSON.stringify(aliasesNow('伊莉丝')) === JSON.stringify(['圣女']),
+    `存量别称清理：菲林→${JSON.stringify(aliasesNow('菲林'))} 梅露→${JSON.stringify(aliasesNow('梅露'))} 伊莉丝→${JSON.stringify(aliasesNow('伊莉丝'))}`
+  )
+  ok(
+    JSON.stringify(aliasesNow('柳三娘')) === JSON.stringify(['船娘', '三娘', '梢婆']) &&
+      JSON.stringify(aliasesNow('周衡')) === JSON.stringify(['周探长']),
+    `像称呼的一个不动：柳三娘→${JSON.stringify(aliasesNow('柳三娘'))} 周衡→${JSON.stringify(aliasesNow('周衡'))}`
+  )
+  ok(
+    logs.filter((l) => l.includes('清理存量别称：')).length === 11 &&
+      logs.some((l) => l.includes('菲林→年轻外乡人（不像称呼')) &&
+      logs.some((l) => l.includes('共删 11 个')),
+    `逐条留痕（${logs.filter((l) => l.includes('清理存量别称：')).length} 条，应 11 条）`
+  )
+  ok(
+    db.prepare("SELECT updated_at FROM characters WHERE id = 'c-菲林'").get().updated_at === 1,
+    '清理别称不动人物的 updated_at'
+  )
+  const like = archiveMod.aliasLooksLikeCalling
+  ok(
+    [
+      like('周叔', '周衡'),
+      like('老周', '周衡'),
+      like('顾先生', '顾长风'),
+      like('沈师傅', '沈青梧'),
+      like('后生', '裴小川'),
+      like('老板娘', '柳三娘'),
+      like('断刀客', '林岸'),
+      like('顾某', '顾长风'),
+      like('艄公', '阿大'),
+      like('周探长', '周衡')
+    ].every(Boolean),
+    '像称呼：周叔 / 老周 / 顾先生 / 沈师傅 / 后生 / 老板娘 / 断刀客 / 顾某 / 艄公 / 周探长'
+  )
+  ok(
+    [
+      '年轻外乡人',
+      '外乡人',
+      '铜级',
+      '老手',
+      '淡青的',
+      '小东西',
+      '那团淡青',
+      '胶体',
+      '这女人',
+      '某人',
+      '来了',
+      '团子'
+    ].every((a) => !like(a, '菲林')),
+    '不像称呼：泛指描述 / 指示代词 / 等级 / 带「的」/ 团子'
+  )
+  ok(
+    like('三娘', '柳三娘') &&
+      like('小菲', '菲林') &&
+      !like('老手', '菲林') &&
+      like('圣女', '伊莉丝'),
+    '含本名的字才算「老 X / 小 X」称呼；头衔（圣女）算'
   )
 } catch (err) {
   failed++
