@@ -79,11 +79,70 @@ export function briefProblem(brief: string): string | null {
   return briefTooLong(brief)
 }
 
+// ── 章题 ─────────────────────────────────────────────────────────────────────
+
+/** 写手拟的章题长度范围：网文章题多在 2-12 字，更长的一句话多半不是章题 */
+export const TITLE_MIN = 2
+export const TITLE_MAX = 12
+/** 导演给的章题去空白后超过这个长度：是一段说明不是章题，按占位处理交给写手拟 */
+const DIRECTOR_TITLE_MAX = 24
+
+/** 章题外面裹的书名号 / 引号不算章题的一部分（模型爱写《…》），可能一层套一层 */
+const TITLE_WRAP = /^[《〈「『“”‘’"']+|[》〉」』“”‘’"']+$/g
+/** 「第 N 章 / 回 / 节」：N 为数字或汉字数字 */
+const CHAPTER_NO = /^第[0-9０-９零〇一二三四五六七八九十百千万两]+[章回节]$/
+/** 章题前面的「第三章：」「第 3 回 」这类序号前缀 */
+const CHAPTER_PREFIX = /^第[0-9０-９零〇一二三四五六七八九十百千万两]+[章回节][\s:：、·—-]*/
+/** 整串就是这个的（可带「章题 / 标题 / 本章的」这类前缀）：占位词，不是章题 */
+const PLACEHOLDER_WHOLE =
+  /^(?:(?:本章|这一章|章|章节)?(?:的)?(?:题目|章题|章名|标题|题名|名|题)?)?(?:未定|待定|暂定|未命名|无题|无|略)$/
+/**
+ * 指令措辞：「未定，由写手拟题」「写手自行定题」「题目自拟」。正常章题可能含「未定」二字（吉凶未定），
+ * 所以只有这些措辞才算占位——判定要保守，占位话漏网的代价（章题是一句占位话）远小于把真章题当占位
+ */
+const DIRECTIVE = [
+  /(?:由|待|交给?|让|请)(?:写手|子智能体|写作子智能体|作者|你|模型)[^，。,.;；]{0,8}?(?:拟|定|起|取|命名)/,
+  /(?:写手|子智能体|写作子智能体)[^，。,.;；]{0,8}?(?:拟题|定题|起名|命名|拟定)/,
+  /拟题|自拟|另拟|待拟/
+]
+
+/** 去掉章题外面裹的书名号 / 引号与首尾空白；不是字符串当空 */
+export function cleanChapterTitle(raw: unknown): string {
+  if (typeof raw !== 'string') return ''
+  let s = raw.trim()
+  for (;;) {
+    const next = s.replace(TITLE_WRAP, '').trim()
+    if (next === s) return s
+    s = next
+  }
+}
+
+/** 占位章题：空、整串是占位词或「第 N 章」、带「由写手拟题」这类指令措辞、或长过 24 字 */
+export function isPlaceholderTitle(title: string): boolean {
+  const t = cleanChapterTitle(title)
+  if (!t) return true
+  if (t.replace(/\s/g, '').length > DIRECTOR_TITLE_MAX) return true
+  const bare = t.replace(/[\s\p{P}\p{S}]/gu, '')
+  return PLACEHOLDER_WHOLE.test(bare) || CHAPTER_NO.test(bare) || DIRECTIVE.some((re) => re.test(t))
+}
+
+/**
+ * 写手在回执里给的章题：去书名号与序号前缀后 2-12 字才算给了；
+ * 不足 2 字、超过 12 字、形如「第 N 章」、占位措辞的都当作没给（空串）
+ */
+export function writerTitle(raw: unknown): string {
+  const t = cleanChapterTitle(raw).replace(CHAPTER_PREFIX, '').trim()
+  if (t.length < TITLE_MIN || t.length > TITLE_MAX || isPlaceholderTitle(t)) return ''
+  return t
+}
+
 export interface WriterInput {
   book: Book
   lineId: string
   /** 任务简报（主智能体写；整章重写时是修改要求） */
   brief: string
+  /** 导演没定章题：写手在回执里拟（首条消息里加一句章题要求） */
+  needsTitle?: boolean
   /** 作者对本章的倾向（计划模式下留空，计划另给） */
   direction?: string
   /** 计划模式下作者已批准的本章计划 */
@@ -136,7 +195,11 @@ ${input.brief}
 ## 原章正文
 ${clip(original.content, ORIGINAL_MAX)}`
     : `## 任务简报（主智能体写的，按它写）
-${input.brief}${directionBlock}`
+${input.brief}${directionBlock}${
+  input.needsTitle
+    ? `\n\n## 章题\n章题由你来拟：交回执时用 finish 的 title 给出 ${TITLE_MIN}-${TITLE_MAX} 字的章题（不带书名号、不写「第 N 章」）。`
+    : ''
+}`
   return {
     system: `${WRITER_DISCIPLINE}
 
@@ -166,6 +229,8 @@ export type ReceiptItem = Record<string, unknown>
 export interface WriterReceipt {
   /** 本章纪要（100-200 字；写手没给则为空串） */
   summary: string
+  /** 写手拟的章题（清洗后合格才有；没给或不合格为空串） */
+  title: string
   characters: ReceiptItem[]
   foreshadows: ReceiptItem[]
   settings: ReceiptItem[]
@@ -236,6 +301,7 @@ function pickFields(entry: Record<string, unknown>, keys: string[]): ReceiptItem
 function parseReceipt(input: Record<string, unknown>, text: string): WriterReceipt {
   const receipt: WriterReceipt = {
     summary: '',
+    title: '',
     characters: [],
     foreshadows: [],
     settings: [],
@@ -244,6 +310,7 @@ function parseReceipt(input: Record<string, unknown>, text: string): WriterRecei
   }
   receipt.summary =
     typeof input.summary === 'string' ? input.summary.trim().slice(0, SUMMARY_MAX) : ''
+  receipt.title = writerTitle(input.title)
   const take = (list: ReceiptList, need: string, keys: string[]): void => {
     const raw = input[list]
     if (!Array.isArray(raw)) return
@@ -286,15 +353,31 @@ function sectionOf(items: ReceiptItem[], list: ReceiptList): string {
   return items.length ? `\n${items.map((item) => itemLine(list, item)).join('\n')}` : '（无）'
 }
 
+/** 导演给的章题是占位话时，回执按「第 N 章」称呼这一章（不露占位话），并交代章题由谁定 */
+export interface ReceiptTitleOpts {
+  position?: number
+}
+
 /** 回给主智能体的回执文本：只有标题 / 字数 / 自检报告 / 纪要与线索，不含全文 */
-export function receiptData(title: string, targetWords: number, outcome: WriterOutcome): string {
+export function receiptData(
+  title: string,
+  targetWords: number,
+  outcome: WriterOutcome,
+  opts: ReceiptTitleOpts = {}
+): string {
   const { report, receipt, content } = outcome
+  const untitled = opts.position !== undefined
   return [
-    `《${title}》写手交稿 ${report.wordCount} 字（目标 ${targetWords} 字）。自检：${
+    `${untitled ? `第 ${opts.position} 章` : `《${title}》`}写手交稿 ${report.wordCount} 字（目标 ${targetWords} 字）。自检：${
       report.pass
         ? '通过'
         : `仍有 ${report.issues.filter((i) => i.level === 'major').length} 个 major 问题`
     }`,
+    untitled
+      ? receipt.title
+        ? `章题：写手拟了《${receipt.title}》，入书就用它；要改在 commit_chapter 传 title（${TITLE_MIN}-${TITLE_MAX} 字，不带书名号）。`
+        : `章题：写手没有拟题，入书时章题会是「未命名」——定题请在 commit_chapter 传 title（${TITLE_MIN}-${TITLE_MAX} 字，不带书名号）。`
+      : '',
     ...report.issues.map(
       (i) => `  [${i.level}/${i.rule}] ${i.quote ? `「${i.quote}」` : ''}${i.advice}`
     ),
@@ -317,10 +400,15 @@ export function receiptData(title: string, targetWords: number, outcome: WriterO
 }
 
 /** 工具卡标题 */
-export function receiptSummary(title: string, outcome: WriterOutcome): string {
+export function receiptSummary(
+  title: string,
+  outcome: WriterOutcome,
+  opts: ReceiptTitleOpts = {}
+): string {
   const { report } = outcome
   const majors = report.issues.filter((i) => i.level === 'major').length
-  return `写手交稿《${title}》${report.wordCount} 字（${
+  const what = opts.position !== undefined ? `：第 ${opts.position} 章 ` : `《${title}》`
+  return `写手交稿${what}${report.wordCount} 字（${
     report.pass ? '自检通过' : `自检有 ${majors} 处要改`
   }）`
 }
@@ -365,11 +453,15 @@ const EVIDENCE_PROP = {
 const FINISH_RECEIPT: ToolDef = {
   name: 'finish',
   description:
-    '交回执并收工（先等 submit_draft 自检通过）。summary=本章纪要（100-200 字）；characters / foreshadows / settings=本章新出现、值得主智能体记下的人物状态变化、伏笔、设定，每条附 evidence（正文里连续的一句原话，逐字照抄）——系统核对，对不上的丢弃。没有就不传。',
+    '交回执并收工（先等 submit_draft 自检通过）。summary=本章纪要（100-200 字）；title=章题（任务说明要你拟题时才给：2-12 字，不带书名号、不写「第 N 章」）；characters / foreshadows / settings=本章新出现、值得主智能体记下的人物状态变化、伏笔、设定，每条附 evidence（正文里连续的一句原话，逐字照抄）——系统核对，对不上的丢弃。没有就不传。',
   input_schema: {
     type: 'object',
     properties: {
       summary: { type: 'string', description: '本章纪要（100-200 字）' },
+      title: {
+        type: 'string',
+        description: '章题（2-12 字，不带书名号、不写「第 N 章」）；任务说明没让你拟题就不传'
+      },
       characters: {
         type: 'array',
         description: '人物状态变化 [{name, patch, evidence}]',
@@ -722,6 +814,7 @@ export function createWriter(
         if (!receipt) {
           receipt = {
             summary: '',
+            title: '',
             characters: [],
             foreshadows: [],
             settings: [],

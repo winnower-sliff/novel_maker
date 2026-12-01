@@ -1,7 +1,8 @@
 /**
  * 写作子智能体冒烟（API 级）：主智能体只写任务简报，正文由写作子智能体分段交稿、自检退回自己改、交结构化回执。
  * 覆盖：简报过短/过长被拒、分段累计与进度、自检退回 → revise_draft → 通过、回执证据校验（对/错各一）、
- * 回执不含全文、read_last_draft、超轮带报告入书、写手没交稿 / 纯文本兜底、取消、edits 直改、brief 整章重写、startRevise 兜底。
+ * 回执不含全文、read_last_draft、超轮带报告入书、写手没交稿 / 纯文本兜底、取消、edits 直改、brief 整章重写、startRevise 兜底、
+ * 占位章题（导演没定章题时写手在回执里拟、commit_chapter 改定、没拟按「未命名」）。
  * 自带按身份行路由的桩（端口 3976），不占公共桩 3923；须先 npm run build（打的是 dist）。
  */
 import { spawn } from 'node:child_process'
@@ -9,6 +10,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { removeTempDir, stopChild } from './temp-dir.mjs'
 
 const PORT = 3975
@@ -924,6 +926,164 @@ try {
       `整章重写的进度相位是 revise（${prog.map((p) => (p ? p.chars : '收工')).join(',')}）`
     )
   }
+
+  // ── ⑧ 占位章题：导演把「未定，由写手拟题」当 title 传进来 → 卡面按「第 N 章」称呼不露占位话、写手在回执里拟题 → 入书用写手的；commit_chapter 可改定 ──
+  // 纯函数级断言直接打 dist（判定规则本身）；链路断言走服务。导入前把数据目录指到临时目录，免得模块里哪个惰性调用碰到生产库
+  process.env.NM_DATA_DIR = dataDir
+  const { isPlaceholderTitle, writerTitle } = await import(
+    pathToFileURL(join(process.cwd(), 'dist/main/agent/writer.js')).href
+  )
+  ok(
+    [
+      '',
+      '未定，由写手拟题',
+      '《待定》',
+      '暂定。',
+      '未命名',
+      '无题',
+      '无',
+      '第三章',
+      '第 12 回',
+      '写手拟题',
+      '题目自拟',
+      '章题待定',
+      '由你定题',
+      '一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十'
+    ].every(isPlaceholderTitle) &&
+      !['潮汐灯塔', '吉凶未定', '无间道', '未定之天', '第三章 潮汐灯塔', '定风波'].some(
+        isPlaceholderTitle
+      ),
+    '占位章题判定：空 / 占位词 / 第 N 章 / 指令措辞 / 超 24 字算占位，吉凶未定这类真章题不算'
+  )
+  ok(
+    writerTitle('《暗门》') === '暗门' &&
+      writerTitle('第三章 暗门') === '暗门' &&
+      writerTitle('第三章：暗门') === '暗门' &&
+      ['', '门', '第三章', '《第 3 章》', '未定，由写手拟题', '一二三四五六七八九十零一二三'].every(
+        (t) => writerTitle(t) === ''
+      ) &&
+      writerTitle('一二三四五六七八九十甲乙') === '一二三四五六七八九十甲乙',
+    '写手的章题：去书名号与序号前缀后 2-12 字才算给了，太短 / 太长 / 第 N 章 / 占位措辞都当没给'
+  )
+  const chapterCount = async () => (await invoke('book:get', book.id)).chapters.length
+  /** 跑一章：导演的 title → 写手的 finish.title → 入书时的 commit 参数；返回这一章的卡与章 */
+  const writeTitled = async (directorTitle, writerTitleArg, commitArgs, label) => {
+    const pos = (await chapterCount()) + 1
+    const writerBefore = writerReqs().length
+    push(
+      'main',
+      call('write_chapter_draft', { brief: GOOD_BRIEF, title: directorTitle }),
+      call('commit_chapter', commitArgs),
+      call('finish', { message: '入书了。' })
+    )
+    push(
+      'writer',
+      call('submit_draft', { text: DRAFT_FIXED, done: true }),
+      call('finish', {
+        summary: RECEIPT_SUMMARY,
+        ...(writerTitleArg === undefined ? {} : { title: writerTitleArg })
+      })
+    )
+    const job = await invoke('job:startWrite', book.id)
+    await waitJob(job.id, (j) => j.state === 'done', label)
+    const cards = cardsOf(job.id, await invoke('message:list', book.id))
+    const firstUser = String(writerReqs()[writerBefore]?.messages?.[1]?.content ?? '')
+    const detail = await invoke('book:get', book.id)
+    return { pos, job, cards, firstUser, chapter: detail.chapters.at(-1) }
+  }
+  // 桩看到的是 OpenAI 协议的 tools（name / parameters 都在 function 下）
+  const finishTool = () =>
+    writerReqs()
+      .at(-1)
+      ?.tools?.find((t) => t.function?.name === 'finish')?.function?.parameters
+  const words = nonspace(DRAFT_FIXED)
+
+  // A：占位章题 → 派写手卡与交稿卡按「第 N 章」称呼；写手首条消息带拟题要求；写手带 title → 入书章题 = 写手的
+  const A = await writeTitled('未定，由写手拟题', '《暗门》', {}, '占位章题')
+  const [dispatchA, , , doneA, commitA] = A.cards
+  ok(
+    A.cards.map((m) => `${m.meta.tool}:${m.meta.summary}`).join(',') ===
+      `write_chapter_draft:写第 ${A.pos} 章,submit_draft:本章写完，自检通过,finish:回执已交,write_chapter_draft:写手交稿：第 ${A.pos} 章 ${words} 字（自检通过）,commit_chapter:《暗门》已入书,finish:收工`,
+    `占位章题的工具卡序列（${A.cards.map((m) => m.meta.summary).join(' / ')}）`
+  )
+  ok(
+    dispatchA?.meta?.summary === `写第 ${A.pos} 章` &&
+      dispatchA?.content === GOOD_BRIEF &&
+      doneA?.meta?.summary === `写手交稿：第 ${A.pos} 章 ${words} 字（自检通过）` &&
+      !JSON.stringify(A.cards).includes('未定'),
+    '派写手卡与交稿卡显示「第 N 章」，卡面与详情都不露占位话'
+  )
+  ok(
+    A.firstUser.includes('章题由你来拟') &&
+      A.firstUser.includes('title 给出 2-12 字的章题') &&
+      A.firstUser.includes('不带书名号、不写「第 N 章」'),
+    '导演没定章题：写手首条消息加一句拟题要求'
+  )
+  ok(
+    typeof finishTool()?.properties?.title === 'object',
+    '写手版 finish 的 title 声明在 input_schema.properties 里（模型看得见）'
+  )
+  const commitDataA = (await invoke('message:list', book.id))
+    .filter((m) => m.meta?.kind === 'tool' && m.meta.jobId === A.job.id)
+    .map((m) => m.content)
+    .join('\n')
+  ok(
+    A.chapter.title === '暗门' &&
+      commitA?.content.includes(`第 ${A.pos} 章《暗门》`) &&
+      !commitDataA.includes('占位') &&
+      resultsOf(mainReqs()).some(
+        (t) =>
+          t.startsWith(`第 ${A.pos} 章写手交稿 ${words} 字`) &&
+          t.includes('章题：写手拟了《暗门》，入书就用它；要改在 commit_chapter 传 title')
+      ),
+    '写手的章题（去了书名号）入书；回执向导演交代章题是谁拟的、可改定'
+  )
+
+  // B：commit_chapter 传真章题 → 覆盖写手拟的
+  const B = await writeTitled('待定', '潮退', { title: '雾夜行船' }, '改定章题')
+  ok(
+    B.chapter.title === '雾夜行船' && B.cards.at(-2)?.meta?.summary === '《雾夜行船》已入书',
+    'commit_chapter 传真章题：覆盖写手拟的'
+  )
+
+  // C：commit_chapter 传的还是占位话 → 沿用草稿章题并在 data 里说明
+  const C = await writeTitled('第三章', '潮退', { title: '暂定' }, '占位章题改定')
+  ok(
+    C.chapter.title === '潮退' &&
+      resultsOf(mainReqs()).some(
+        (t) => t.includes(`第 ${C.pos} 章《潮退》`) && t.includes('「暂定」是占位说法，没采用')
+      ),
+    'commit_chapter 传占位章题：不覆盖，沿用草稿章题并说明'
+  )
+
+  // D：占位章题 + 写手没给 → 「未命名」，回执提醒导演定题
+  const D = await writeTitled(undefined, undefined, {}, '写手没拟题')
+  ok(
+    D.chapter.title === '未命名' &&
+      D.cards.at(-2)?.meta?.summary === '《未命名》已入书' &&
+      D.cards[0]?.meta?.summary === `写第 ${D.pos} 章` &&
+      resultsOf(mainReqs()).some(
+        (t) =>
+          t.includes(`第 ${D.pos} 章写手交稿 ${words} 字`) &&
+          t.includes('章题：写手没有拟题，入书时章题会是「未命名」')
+      ) &&
+      resultsOf(mainReqs()).some((t) => t.includes('章题还没有，这一章按「未命名」入书了')),
+    '占位章题 + 写手没拟题：按「未命名」入书，回执与入书结果都提醒导演定题'
+  )
+
+  // E：导演给了真章题，写手也顺手给了 → 用导演的，回执不提章题
+  const E = await writeTitled('潮汐灯塔二', '写手多拟的题', {}, '真章题优先')
+  const [, , , doneE] = E.cards
+  ok(
+    E.chapter.title === '潮汐灯塔二' &&
+      !E.firstUser.includes('章题由你来拟') &&
+      E.cards[0]?.meta?.summary === '写《潮汐灯塔二》' &&
+      doneE?.meta?.summary === `写手交稿《潮汐灯塔二》${words} 字（自检通过）` &&
+      !resultsOf(mainReqs()).some(
+        (t) => t.startsWith('《潮汐灯塔二》写手交稿') && t.includes('章题：')
+      ),
+    `导演给了真章题：用导演的，写手不被要求拟题，回执不提章题（${E.chapter.title}｜${doneE?.meta?.summary}）`
+  )
 
   console.log(`\n[写作子智能体冒烟] ${passed} 通过 / ${failed} 失败`)
 } catch (err) {

@@ -32,7 +32,9 @@ import {
   BRIEF_MAX,
   briefProblem,
   briefTooLong,
+  cleanChapterTitle,
   createWriter,
+  isPlaceholderTitle,
   receiptData,
   receiptSummary,
   type WriterReceipt,
@@ -252,12 +254,15 @@ export function interceptorDefs(mode: 'chapter' | 'free'): ToolDef[] {
       {
         name: 'write_chapter_draft',
         description:
-          '派写作子智能体写本章正文。brief=你写好的任务简报（60-4000 字，一般 300-1500 字够用）：本章要发生什么、出场人物与各自要点、要埋/收的伏笔、基调与节奏、想模仿的句子与要避免的。写手带着记忆简报自己查人设/设定/前文/范文，分段交稿，自检不过会被退回自己改。只回传章题/字数/自检报告/纪要与沉淀线索（不回灌全文，要看用 read_last_draft）。',
+          '派写作子智能体写本章正文。brief=你写好的任务简报（60-4000 字，一般 300-1500 字够用）：本章要发生什么、出场人物与各自要点、要埋/收的伏笔、基调与节奏、想模仿的句子与要避免的。写手带着记忆简报自己查人设/设定/前文/范文，分段交稿，自检不过会被退回自己改。只回传章题/字数/自检报告/纪要与沉淀线索（不回灌全文，要看用 read_last_draft）。章题没定就不传 title 或留空，不要写占位说明——写手会在回执里拟题，入书时还可用 commit_chapter 的 title 改定。',
         input_schema: {
           type: 'object',
           properties: {
             brief: { type: 'string', description: '任务简报（60-4000 字）' },
-            title: { type: 'string', description: '章题' },
+            title: {
+              type: 'string',
+              description: '可选：章题。没定章题就不传或留空，不要写占位说明'
+            },
             targetWords: {
               type: 'number',
               description: '可选：本章目标字数（不传用书的章节目标字数）'
@@ -269,13 +274,18 @@ export function interceptorDefs(mode: 'chapter' | 'free'): ToolDef[] {
       {
         name: 'commit_chapter',
         description:
-          '正文定稿入书（调它之前必须已有一稿通过或你判断可接受的 write_chapter_draft）。纪要可省略：缺省用写手回执里的纪要。',
+          '正文定稿入书（调它之前必须已有一稿通过或你判断可接受的 write_chapter_draft）。纪要可省略：缺省用写手回执里的纪要。章题可在这里改定（title）；不传沿用草稿章题。',
         input_schema: {
           type: 'object',
           properties: {
             summary: {
               type: 'string',
               description: '可选：本章纪要（100-200字，并进前情梗概）；不传用写手回执里的纪要'
+            },
+            title: {
+              type: 'string',
+              description:
+                '可选：改定章题（2-12 字，不带书名号、不写「第 N 章」）；不传沿用草稿章题'
             },
             quickActions: {
               type: 'array',
@@ -414,7 +424,7 @@ function agentSystem(book: Book, lineId: string, mode: 'chapter' | 'free'): stri
 
 ## 写章任务纪律（当前处于写章流程；走向由作者在聊天里给出或由你自主拟定）
 1. 先 get_write_context 拿上下文（钉选设定/前情梗概/伏笔/人物现状/最近事件/近章），定本章走向。${book.sampleSources.length ? '需要找语感可用 read_sample 按本章要素检索一段范文（派写手时系统也会自动检索一段带给写手）。' : ''}
-2. 写任务简报，调 write_chapter_draft 派写作子智能体：简报 60-4000 字，写清本章要发生什么、出场人物与各自要点、要埋/收的伏笔、基调与节奏、想模仿的句子与要避免的；带上章题。写手带着记忆简报自己查人设/设定/前文/范文，分段交稿，自检不过会被退回自己改。你拿到的只有章题/字数/自检报告/纪要与沉淀线索，不回灌全文——要核对细节用 read_last_draft。
+2. 写任务简报，调 write_chapter_draft 派写作子智能体：简报 60-4000 字，写清本章要发生什么、出场人物与各自要点、要埋/收的伏笔、基调与节奏、想模仿的句子与要避免的；章题定了就带上（title），没定就不传、不要写占位说明——写手会在回执里拟题，入书时还可用 commit_chapter 的 title 改定。写手带着记忆简报自己查人设/设定/前文/范文，分段交稿，自检不过会被退回自己改。你拿到的只有章题/字数/自检报告/纪要与沉淀线索，不回灌全文——要核对细节用 read_last_draft。
 3. 回执的自检报告仍有 major、或走向写偏了：先 read_last_draft 看一眼再定。写手自检不过会被退回自己改，只在需要整章重来时再派一次 write_chapter_draft；自检退回两轮仍 major 的字数/接缝问题，若你判断无法两全→commit 前在 finish 里说明，或与作者商量（作者接受瑕疵）。
 4. commit_chapter（纪要可省略，缺省用回执里的纪要）后立即做沉淀，evidence 照抄回执里的原句：新设定 save_card、人物动向 patch_character_state、伏笔三态 save_foreshadow。save_card / save_foreshadow 必须附 evidence（本章正文里连续的一句原话，逐字照抄）——系统会核对原句确在正文里，对不上会退回让你重提；正文里没有写到的不许存；回执里标明「已丢弃」的线索不要照抄，先 read_last_draft 找到正确原句。这是纪律，不许跳过。
 5. 全部做完 finish 收尾（汇报+建议下一章走向）。`
@@ -868,19 +878,24 @@ ${rows}
         const brief = String(input.brief ?? '').trim()
         const problem = briefProblem(brief)
         if (problem) return { ok: false, summary: '任务简报不合格', data: problem }
-        const title = String(input.title ?? '').trim() || '未命名'
+        // 导演给的是占位章题（「未定，由写手拟题」之类）：不露占位话，这一章按「第 N 章」称呼，章题交给写手在回执里拟
+        const given = cleanChapterTitle(input.title)
+        const untitled = isPlaceholderTitle(given)
+        const position = store.effectiveChapters(line.id).length + 1
+        const heading = untitled ? `第 ${position} 章` : `《${given}》`
         const targetWords =
           typeof input.targetWords === 'number' &&
           Number.isFinite(input.targetWords) &&
           input.targetWords > 0
             ? Math.trunc(input.targetWords)
             : b.targetWords
-        sayDispatch(opts, name, `写《${title}》`, brief)
-        const styleRefs = await genStyleRefs(b, { title, text: brief }, signal)
+        sayDispatch(opts, name, `写${heading}`, brief)
+        const styleRefs = await genStyleRefs(b, { title: heading, text: brief }, signal)
         const writer = createWriter({
           book: b,
           lineId: line.id,
           brief,
+          needsTitle: untitled,
           // 走向卡早已废除：写手看的是作者的真实倾向（或已批准的计划），不是任务指令原文
           direction: opts.chapterDirection,
           plan: opts.chapterPlan,
@@ -899,6 +914,8 @@ ${rows}
             card: '写手没有交出正文，这一章没有写成。'
           }
         }
+        // 导演给了真章题用导演的；占位的用写手回执里拟的；两边都没有才「未命名」
+        const title = untitled ? outcome.receipt.title || '未命名' : given
         lastDraft = {
           title,
           brief,
@@ -908,8 +925,8 @@ ${rows}
         }
         return {
           ok: true,
-          summary: receiptSummary(title, outcome),
-          data: receiptData(title, targetWords, outcome),
+          summary: receiptSummary(title, outcome, untitled ? { position } : {}),
+          data: receiptData(title, targetWords, outcome, untitled ? { position } : {}),
           card: outcome.card
         }
       }
@@ -953,10 +970,14 @@ ${rows}
         if (!line) return { ok: false, summary: '没有激活线', data: '当前书没有激活线' }
         const prev = store.previousChapter(line.id)
         const clean = stripHtmlComments(lastDraft.content)
+        // 章题可在这里改定：给了且不是占位话才覆盖，否则沿用草稿章题
+        const wanted = cleanChapterTitle(input.title)
+        const override = wanted && !isPlaceholderTitle(wanted) ? wanted : ''
+        const title = override || lastDraft.title
         const chapter = store.insertChapter({
           lineId: line.id,
           parentChapterId: prev?.id ?? '',
-          title: lastDraft.title,
+          title,
           content: clean,
           summary: '',
           meta: {
@@ -978,10 +999,15 @@ ${rows}
         // 「第 N 章」按本线有效章序列的位置计（分叉线里章序号从 1 重排，orderNo 不可比）；
         // 带上章节 id：沉淀时 save_card / save_foreshadow 的证据要指向这一章
         const position = store.effectiveChapters(line.id).length
+        const titleNote = wanted
+          ? `你传的章题「${wanted.slice(0, 30)}」是占位说法，没采用，沿用草稿章题《${title}》。`
+          : title === '未命名'
+            ? '章题还没有，这一章按「未命名」入书了。'
+            : ''
         return {
           ok: true,
           summary: `《${chapter.title}》已入书`,
-          data: `已入书：第 ${position} 章《${chapter.title}》（${chapter.wordCount} 字，id=${chapter.id}）。纪要已记录。继续沉淀（save_card/patch_character_state/save_foreshadow；save_card 与 save_foreshadow 必须带 evidence 原句），完成后 finish。`
+          data: `已入书：第 ${position} 章《${chapter.title}》（${chapter.wordCount} 字，id=${chapter.id}）。${titleNote}纪要已记录。继续沉淀（save_card/patch_character_state/save_foreshadow；save_card 与 save_foreshadow 必须带 evidence 原句），完成后 finish。`
         }
       }
       case 'revise_chapter': {
