@@ -1,5 +1,12 @@
 # 任务交接板
 
+## 进行中：只读模式 + 写作页重设计（2026-12-01 立项，待用户看过设计稿再动手）
+
+- 用户原话：「新增只读模式，开启时禁止cud。设计上要融入或者重新设计写作ai智能体页面」（CUD = 新建 / 修改 / 删除）
+- 用户已答（2026-12-01）：范围 =「我自己没有修改接口，所以只管智能体就行」（手机页面本就只读展示，只需拦住智能体的全部写操作）；开关 =「在智能体页面，学习其他agent的设计就行」（输入区的模式切换，参照 Cursor 的 Ask / Agent、Claude Code 的权限模式，按书记住）；页面 =「重新设计写作页」（先出设计稿给用户看，点头后再动手）
+- 方案要点：输入区加「写作 / 只读」模式切换（默认可写，只读为主动开启）；只读时导演只能读与答，任何写工具（save_* / patch_* / delete_* / write_chapter_draft / commit_chapter / revise_chapter / 线操作 / 派写手）服务端一律拒并落一张「已拦截（只读模式）」工具卡，data 提示模型只用文字给建议；`job:startWrite` / `startRevise` / `startAudit` 拒绝，审读允许（只出报告）；任务进行中切到只读立即生效；状态按书记住（`books` 加列，SCHEMA 6→7 增量迁移，经 `book:update` 读写）；手机端有改动 → 需要出 APK（预期 v4.11.0）；新增冒烟 `smoke-readonly.mjs`（预期 26 套）
+- 下一步：设计稿经用户确认 → 开发线 feat/readonly-mode（`worktree_create` → `git switch -c feat/readonly-mode && git reset --hard feat/v2-rebuild` → `npm ci`）→ 主进程拦截 + 冒烟 → 手机端重设计 + Playwright 截图审视 → 合并 → verify → 真实模型确认 → apk → HANDOFF 清回空闲
+
 ## 当前状态：空闲（2026-12-01）
 
 - 智能体健壮性修复 + 长期记忆阶段三「巩固与风格」+ 收尾补丁 + 部署冒烟端口窗口防护**全部收线**：
