@@ -1412,10 +1412,11 @@ try {
       JSON.stringify(factsOf(liu.id, chF.id)) === JSON.stringify(['缆绳又松了，得重新系过'])
   )
 
-  // ── ⑩-4 收尾补丁：原句对不上正文时退一步取最长逐字片段（≥ 12 字救回、不足照旧丢弃）──
-  // 真实抽查：引句与正文只差标点或漏字就整条丢，一章 4 条丢 2、其中一条是核心剧情
+  // ── ⑩-4 收尾补丁：原句对不上正文时退一步取最长逐字片段（≥ 12 字救回、不足照旧丢弃）；「得知」指向自己的不记并留痕 ──
+  // 真实抽查：引句与正文只差标点或漏字就整条丢，一章 4 条丢 2、其中一条是核心剧情；补问得到「周衡得知：对方是周探长」（周探长就是周衡）
   const zhou = store.saveCharacter({ lineId: main, name: '周衡', role: '探长' })
   const shenWu = store.saveCharacter({ lineId: main, name: '沈雾', role: '渡口船家' })
+  store.appendCharacterAliases([{ characterId: zhou.id, alias: '周探长' }])
   const CONTENT_J =
     '周衡把名帖递过去：「在下周探长，江州来的。」\n\n沈雾接过名帖，看了一眼，没有伸手。\n\n「探长深夜到渡口，是为了那只黑陶罐？」'
   // 模型引句在「。」处和正文重新对上：公共片段是「。」＋换行＋这句（归一化后 19 字），两头修掉后是这 16 字
@@ -1432,13 +1433,17 @@ try {
   archiveQueue.push({
     events: [
       {
-        // 引句把中间的「在下周探长，江州来的。」整段漏了、还换了引号：逐字核对不过，但共享 19 字的片段
+        // 引句把中间的「在下周探长，江州来的。」整段漏了、还换了引号：逐字核对不过，但共享 17 字的片段
         type: 'event',
         characters: ['周衡', '沈雾'],
         place: '渡口',
         desc: '沈雾接过名帖没有伸手',
         evidence: '周衡把名帖递过去：“在下周探长。”沈雾接过名帖，看了一眼，没有伸手。',
-        learned: [{ character: '沈雾', fact: '对方名叫周探长' }]
+        learned: [
+          { character: '周衡', fact: '对方是周探长' },
+          { character: '沈雾', fact: '沈雾是渡口船家' },
+          { character: '沈雾', fact: '对方名叫周探长' }
+        ]
       },
       {
         // 编的原句：与正文只有「名帖」「沈雾」这类零碎字样对得上，不足 12 字 → 照旧丢弃
@@ -1477,22 +1482,27 @@ try {
       )
   )
   ok(
-    `共享不足 12 字：仍丢弃并照旧留痕，不为它退一步（${round4.warnings.join(' ‖ ')}）`,
+    '共享不足 12 字：仍丢弃并照旧留痕，不为它退一步',
     round4.warnings.some((w) =>
       w.includes(`[archive] 第 ${posJ} 章丢弃一条事件：（原句对不上正文）「沈雾把名帖烧了」`)
     ) &&
       round4.warnings.some((w) => w.includes(`第 ${posJ} 章有 1 条事件没过核对，已丢弃`)) &&
-      !round4.logs.some((l) => l.includes('退一步') && l.includes('沈雾把名帖烧了')),
-    `共享不足 12 字：仍丢弃并照旧留痕，不为它退一步（${round4.warnings.join(' ‖ ')}）`
+      !round4.logs.some((l) => l.includes('退一步') && l.includes('沈雾把名帖烧了'))
   )
   ok(
-    '救回的事件照旧带着「得知」落库（沈雾得知对方名叫周探长、周衡没有），已有姓名类所知所以不补问',
-    JSON.stringify(factsOf(shenWu.id, chJ.id)) === JSON.stringify(['对方名叫周探长']) &&
-      JSON.stringify(factsOf(zhou.id, chJ.id)) === '[]' &&
+    '「得知」指向自己不记：对方是周探长（周衡的别称）记在周衡头上、fact 以本名 +「是」开头的都拦下并留痕；沈雾得知对方名叫周探长照旧记',
+    JSON.stringify(factsOf(zhou.id, chJ.id)) === '[]' &&
+      JSON.stringify(factsOf(shenWu.id, chJ.id)) === JSON.stringify(['对方名叫周探长']) &&
+      round4.warnings.some(
+        (w) =>
+          w.includes(`[archive] 第 ${posJ} 章有 2 条「得知」指向自己（自指所知不记）：`) &&
+          w.includes('周衡｜对方是周探长') &&
+          w.includes('沈雾｜沈雾是渡口船家')
+      ) &&
       knowledgeCalls === knowledgeBeforeJ
   )
 
-  // 补问路径同样走这套核对：原句有出入的退一步救回
+  // 补问路径同样走这套核对：自指的不记、原句有出入的退一步救回
   const CONTENT_K = '沈雾问来人姓名，周衡把名帖递过去，说是在下周探长。\n\n船尾的灯灭了。'
   const EV_K_RESCUED = '沈雾问来人姓名，周衡把名帖递过去'
   const chK = store.insertChapter({
@@ -1507,6 +1517,7 @@ try {
   archiveQueue.push({ events: [] })
   knowledgeQueue.push({
     learned: [
+      { character: '周衡', fact: '对方是周探长', evidence: '周衡把名帖递过去' },
       {
         character: '沈雾',
         fact: '对方是周探长',
@@ -1527,19 +1538,25 @@ try {
   })
   const kEvents = store.listEvents([chK.id])
   ok(
-    '补问的「得知」：原句有出入但共享 16 字的救回（evidence 是正文原样）；共享不足的照旧不记',
+    '补问的「得知」：指向自己的不记并留痕；原句有出入但共享 16 字的救回（evidence 是正文原样）；共享不足的照旧不记',
     knowledgeCalls === knowledgeBeforeK + 1 &&
       archiveCalls === archiveBeforeK + 1 &&
       kEvents.length === 1 &&
       kEvents[0].description === '沈雾得知：对方是周探长' &&
       kEvents[0].evidence === EV_K_RESCUED &&
       CONTENT_K.includes(kEvents[0].evidence) &&
+      JSON.stringify(factsOf(zhou.id, chK.id)) === '[]' &&
       JSON.stringify(factsOf(shenWu.id, chK.id)) === JSON.stringify(['对方是周探长']) &&
       round5.logs.some(
         (l) =>
           l.includes(
             `[archive] 第 ${posK} 章补问的「得知」「沈雾｜对方是周探长」原句对不上正文，退一步取最长逐字片段（16 字）`
           ) && l.includes(`「${EV_K_RESCUED}」`)
+      ) &&
+      round5.warnings.some((w) =>
+        w.includes(
+          `[archive] 第 ${posK} 章有 1 条「得知」指向自己（自指所知不记）：周衡｜对方是周探长`
+        )
       ) &&
       round5.warnings.some((w) =>
         w.includes(

@@ -14,6 +14,7 @@ import { callJson } from './callJson.js'
  *   真实抽查引句与正文只差标点或漏字、一条核心剧情就这么丢了），仍对不上的整条丢弃——档案是参考材料，
  *   不许混进正文没写的事；它不自动改设定卡、人物状态或正文，作者保留最终决定权。
  *   被丢弃的留痕进日志（描述 + 所引原句 + 原因），否则排障时只知道「丢了几条」。
+ * - 「得知」指向自己的不记并留痕（真实抽查补问得到「周衡得知：对方是周探长」，周探长就是周衡自己）：只拦两种形态，判定保守。
  * - 已知清单是必答项：真实模型抽查里同一章重放有两次为空、漏掉「得知对方姓名」这类关键信息——
  *   整章一条都没抽到而本章出场的人物不少于两人，或有「得知」随被丢弃的事件一起丢了时，再补问一次只问「谁得知了什么」
  *   （最多一次，仍为空只记日志）；有出场的人物一个称呼都没报上时，同一次补问顺带问称呼，不为称呼单独多调一次。
@@ -332,6 +333,9 @@ async function extract(chapter: Chapter, pos: number): Promise<Extracted> {
   const sharing = charactersSharing(chapter)
   const roster = [...new Set(sharing.map((c) => c.name))]
   const resolveName = nameResolver(sharing)
+  // 「得知」指向自己的条目不记：本名与别称都算这个人的称呼（同名人物在各线的副本并起来看）
+  const isSelf = (name: string, fact: string): boolean =>
+    sharing.some((c) => c.name === name && pointsToSelf(fact, store.callNamesOf(c)))
   const res = await callJson<ArchiveJson>({
     slot: 'utility',
     system: ARCHIVE_SYSTEM,
@@ -344,7 +348,8 @@ async function extract(chapter: Chapter, pos: number): Promise<Extracted> {
     chapter.content,
     roster,
     pos,
-    resolveName
+    resolveName,
+    isSelf
   )
   const events = parsed.map((e) => toEventInput(e, sharing))
   const reported = parseAliases(res, chapter.content, roster, pos, resolveName)
@@ -396,7 +401,7 @@ async function extract(chapter: Chapter, pos: number): Promise<Extracted> {
     maxTokens: askAliases ? 2000 : 1500
   })
   // 补回的「得知」与主抽取已记下的同一件事不重复落事件（已知清单本身按「人 + 事」去重，事件不去）
-  const learned = parseLearned(extra, chapter.content, roster, pos, resolveName).filter(
+  const learned = parseLearned(extra, chapter.content, roster, pos, resolveName, isSelf).filter(
     (l) => !parsed.some((e) => e.learnedNames.some((n) => n.name === l.name && n.fact === l.fact))
   )
   for (const l of learned)
@@ -492,6 +497,20 @@ function settleEvidence(raw: string, content: string): SettledEvidence {
     : { verdict, evidence: raw, fallback: 0 }
 }
 
+/**
+ * 「得知」指向自己的两种形态（判定保守，只拦这两种）：
+ * ① 「对方 / 来人 / 那人 / 他 / 她…是 / 叫 / 名为…X」，而 X 含这个人自己的本名或别称；
+ * ② fact 以本名 / 别称 +「是」开头。其余照旧记——方向记反的别的形态交给提示词的正反例。
+ */
+const SELF_HEAD =
+  /^(?:对方|来人|那人|此人|来者|这位|那位|他|她|它|其人)[^，。,；;、]{0,8}?(?:是|叫|名为|名叫|叫做|就是|自称|乃|姓|名)(.+)$/s
+
+function pointsToSelf(fact: string, own: string[]): boolean {
+  const x = SELF_HEAD.exec(fact)?.[1] ?? ''
+  if (x && own.some((n) => x.includes(n))) return true
+  return own.some((n) => fact.startsWith(n) && /^(?:是|就是|乃是)/.test(fact.slice(n.length)))
+}
+
 /** 同名人物在各线各有一个副本：每条线里的他都得知了这件事 */
 function toEventInput(e: ParsedEvent, sharing: Character[]): store.EventInput {
   const { learnedNames, ...rest } = e
@@ -509,12 +528,17 @@ interface ParsedEvents {
   lostLearned: Array<{ name: string; fact: string; evidence: string }>
 }
 
-/** 一条事件上的 learned → 人物表里的名字；人物表里查无此人的归到 unknown 留痕、不记 */
+/**
+ * 一条事件上的 learned → 人物表里的名字；人物表里查无此人的归到 unknown 留痕、不记；
+ * 指向自己的（「对方」就是他自己）归到 self 留痕、不记
+ */
 function learnedOf(
   raw: unknown,
   rosterSet: Set<string>,
   resolveName: (name: string) => string,
-  unknown: string[]
+  unknown: string[],
+  isSelf: (name: string, fact: string) => boolean,
+  self: string[]
 ): ParsedEvent['learnedNames'] {
   const out: ParsedEvent['learnedNames'] = []
   if (!Array.isArray(raw)) return out
@@ -523,15 +547,16 @@ function learnedOf(
     const name = resolveName(str((l as { character?: unknown }).character, NAME_MAX))
     const fact = str((l as { fact?: unknown }).fact, FACT_MAX)
     if (!name || !fact) continue
-    if (rosterSet.has(name)) out.push({ name, fact })
-    else unknown.push(`${name}｜${fact}`)
+    if (!rosterSet.has(name)) unknown.push(`${name}｜${fact}`)
+    else if (isSelf(name, fact)) self.push(`${name}｜${fact}`)
+    else out.push({ name, fact })
   }
   return out
 }
 
 /**
  * 模型产出 → 可落库的事件：原句对不上正文的先退一步取最长逐字片段（settleEvidence），仍对不上的整条丢弃并留痕；
- * 人物表里查无此人的「得知」不记。
+ * 人物表里查无此人、或指向自己的「得知」不记。
  * 只做字符串核对，不读设定含义——目的是挡住「正文里没写的事」混进长期记忆。
  */
 function parseEvents(
@@ -539,7 +564,8 @@ function parseEvents(
   content: string,
   roster: string[],
   pos: number,
-  resolveName: (name: string) => string
+  resolveName: (name: string) => string,
+  isSelf: (name: string, fact: string) => boolean
 ): ParsedEvents {
   const list = (raw as ArchiveJson | null)?.events
   const rosterSet = new Set(roster)
@@ -548,6 +574,7 @@ function parseEvents(
   const dropped: string[] = []
   const rescued: string[] = []
   const unknown: string[] = []
+  const self: string[] = []
   if (Array.isArray(list))
     for (const item of list) {
       if (events.length >= MAX_EVENTS) {
@@ -558,7 +585,7 @@ function parseEvents(
       const e = item as Record<string, unknown>
       const description = str(e.desc ?? e.description, DESC_MAX)
       const evidence = typeof e.evidence === 'string' ? e.evidence.trim() : ''
-      const learnedNames = learnedOf(e.learned, rosterSet, resolveName, unknown)
+      const learnedNames = learnedOf(e.learned, rosterSet, resolveName, unknown, isSelf, self)
       const settled: SettledEvidence = description
         ? settleEvidence(evidence, content)
         : { verdict: 'no_desc', evidence, fallback: 0 }
@@ -603,7 +630,15 @@ function parseEvents(
     console.warn(
       `[archive] 第 ${pos} 章 ${unknown.length} 条「得知」的人物不在人物表里，不记：${unknown.join('；')}`
     )
+  if (self.length) logSelf(pos, self)
   return { events, lostLearned }
+}
+
+/** 指向自己的「得知」留痕（自指所知不记）：主抽取与补问两条路径共用一句话 */
+function logSelf(pos: number, self: string[]): void {
+  console.warn(
+    `[archive] 第 ${pos} 章有 ${self.length} 条「得知」指向自己（自指所知不记）：${self.join('；')}`
+  )
 }
 
 /** 去掉首尾的标点与空白（「（无）」「无。」都算「无」） */
@@ -654,13 +689,14 @@ function parseAliases(
   return out
 }
 
-/** 补问的产出 → 可落库的「得知」：人物得在人物表里，原句得在本章正文里（对不上同样退一步）；没过的留痕 */
+/** 补问的产出 → 可落库的「得知」：人物得在人物表里、不能指向自己，原句得在本章正文里（对不上同样退一步）；没过的留痕 */
 function parseLearned(
   raw: unknown,
   content: string,
   roster: string[],
   pos: number,
-  resolveName: (name: string) => string
+  resolveName: (name: string) => string,
+  isSelf: (name: string, fact: string) => boolean
 ): Array<{ name: string; fact: string; evidence: string }> {
   const list = (raw as ArchiveJson | null)?.learned
   if (!Array.isArray(list)) return []
@@ -668,6 +704,7 @@ function parseLearned(
   const out: Array<{ name: string; fact: string; evidence: string }> = []
   const dropped: string[] = []
   const rescued: string[] = []
+  const self: string[] = []
   for (const l of list) {
     if (typeof l !== 'object' || l === null) continue
     const name = resolveName(str((l as { character?: unknown }).character, NAME_MAX))
@@ -683,6 +720,7 @@ function parseLearned(
         `「${name}｜${fact}」原句对不上正文，退一步取最长逐字片段（${settled.fallback} 字）：「${quote(settled.evidence)}」｜模型引的「${quote(evidence)}」`
       )
     if (!rosterSet.has(name)) dropped.push(`${name}｜${fact}（不在人物表里）`)
+    else if (isSelf(name, fact)) self.push(`${name}｜${fact}`)
     else if (settled.verdict !== 'ok')
       dropped.push(
         `${name}｜${fact}（${reasonOf(settled.verdict)}，所引原句「${quote(evidence)}」）`
@@ -694,5 +732,6 @@ function parseLearned(
     console.warn(
       `[archive] 第 ${pos} 章补问的「得知」有 ${dropped.length} 条没过核对，不记：${dropped.join('；')}`
     )
+  if (self.length) logSelf(pos, self)
   return out
 }
