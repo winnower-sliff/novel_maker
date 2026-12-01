@@ -181,6 +181,7 @@
   APK 的 `versionCode` = 分钟级 epoch 的 int（单调递增，手机端判新只看它），`versionName` = `<semver>-<yyyymmddHHMM>`。
 - **门禁** = `npm run verify` 全绿。改主进程代码后必须部署才生效。
 - **冒烟**（`scripts/smoke-*.mjs`，打的是 `dist`，须先 build）：每套自带临时数据目录（`NM_DATA_DIR`）与测试端口（3955–3986），**不碰 3910 上的生产服务**；总入口串行、单套 6 分钟超时；输出很长，后台跑并重定向后只看尾部。
+  手动起临时服务（行为抽查、真实模型抽查）用 **3990 及以后**的端口：部署冒烟经 deploy 按 3979–3989 找「现有服务」，窗口里有别的服务就会被当成本 checkout 的生产服务（2026-12-01 实锤：抽查开在 3988，`smoke-deploy` 报「首次部署 exit 0」失败）；现在它开跑前会点名被占的端口与 PID。
   临时目录建在 `%LOCALAPPDATA%\Temp`（`nm-` 前缀），每套用完自己删——公共收尾在 `scripts/temp-dir.mjs`（先等子进程退出、关本进程的 sqlite 句柄，再删；被占用就重试）。
   总入口每套跑前 / 跑后比对 Temp 下的 `nm-*` 目录，留下没删的点名并判该套失败。
   - LLM 桩（`smoke-m3-stub.mjs` 端口 3923、`smoke-llm-stub.mjs` 端口 3922）是**队列式**的：每来一次 `/v1/chat/completions` 弹出下一个预设响应，调用顺序一变就全盘错位。改 prompt 步数或增减工具调用轮，都要同步改队列。

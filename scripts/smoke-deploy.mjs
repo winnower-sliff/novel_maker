@@ -8,7 +8,7 @@ import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
 import { readBuildInfo, sourceFingerprint } from './build-info.mjs'
-import { probeHealth } from './prod-server.mjs'
+import { PORT_RETRIES, probeHealth } from './prod-server.mjs'
 import { removeTempDir } from './temp-dir.mjs'
 
 const PORT = 3979
@@ -98,6 +98,18 @@ try {
     console.log(`  （清理上一轮残留的服务 PID ${leftover.pid}）`)
     await kill(leftover.pid)
   }
+  // deploy 从 3979 往后逐个端口找「现有服务」：窗口里有别的服务（手动起的临时服务、真实模型抽查）就会被当成本 checkout 的，
+  // 「有任务进行中」查的是它的任务——冒烟无故失败且看不出原因。窗口只许本冒烟用，别的服务请开在 3990 以后
+  const foreign = []
+  for (let port = PORT + 1; port <= PORT + PORT_RETRIES; port++) {
+    const h = await probeHealth(port)
+    if (h) foreign.push(`${port}（PID ${h.pid}）`)
+  }
+  if (foreign.length)
+    throw new Error(
+      `端口 ${foreign.join('、')} 上有别的服务在应答，deploy 会把它当成本 checkout 的生产服务。` +
+        '临时服务请开在 3990 以后的端口，或等它结束再跑本冒烟'
+    )
   const fp = sourceFingerprint(root)
   const version = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version
 
