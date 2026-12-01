@@ -126,6 +126,25 @@ const llm = createServer((req, res) => {
     } else if (system.includes('你是人物所知记录员')) {
       // 已知清单补问（阶段二补强）：同样回空，别吃队列
       text = JSON.stringify({ learned: [] })
+    } else if (system.includes('你是章纪要校对员')) {
+      // 纪要对照原文校对（阶段三）：取写作上下文后会在后台补校，回空指认、别吃队列
+      text = JSON.stringify({ fixes: [] })
+    } else if (system.includes('你是设定巩固员')) {
+      // 巩固任务（阶段三，审计后）：这套不跑审计，回空、别吃队列
+      text = JSON.stringify({ inconsistencies: [], newCards: [] })
+    } else if (system.includes('你是前情梗概重建员')) {
+      // 巩固时整份重建前情梗概（阶段三）：这套不跑审计，给一份合格的、别吃队列
+      text = JSON.stringify({
+        plot: '重建的梗概。',
+        relations: '林岸与老船工',
+        timePlace: '货船。'
+      })
+    } else if (system.includes('你是文风画像师')) {
+      // 巩固时刷新文风画像（阶段三）：这套不跑审计，回空要点、别吃队列
+      text = JSON.stringify({ points: [] })
+    } else if (system.includes('你是文风审读员')) {
+      // 审读的「风格」一节（阶段三，审读主调用之后另调一次）：这套不跑审读，回空、别吃队列
+      text = JSON.stringify({ level: 'good', overall: '', findings: [], suggestions: [] })
     } else if (user.includes('BADJSON-PROBE')) {
       // 第一次回一段不是 JSON 的话，第二次才给合法 JSON
       if (badJsonPending) text = '{"ok":true}'
@@ -214,7 +233,7 @@ try {
     'memories 补了 kind / last_chapter_id 两列',
     memCols.includes('kind') && memCols.includes('last_chapter_id')
   )
-  ok('结构版本号升到 4', db.prepare('PRAGMA user_version').get().user_version === 4)
+  ok('结构版本号升到 5', db.prepare('PRAGMA user_version').get().user_version === 5)
   const oldRows = db.prepare('SELECT id, kind, content FROM memories ORDER BY id').all()
   ok(
     '旧 memories 行全部变成 legacy 且内容原样保留',
@@ -457,9 +476,11 @@ try {
   ok('补建之前的简报里没有前情梗概', !ctx.includes('主线第'))
   const toolRes = execTool('get_write_context', {}, { bookId: book.id })
   await recap.storyRecapSettled()
-  // 取上下文同时会后台补抽事件时间线（阶段二）：等它落定，别让它的请求混进后面按请求数断言的地方
+  // 取上下文同时会后台补抽事件时间线（阶段二）与补校纪要（阶段三）：等它们落定，别让它们的请求混进后面按请求数断言的地方
   const archive = await import(url('director/archive.js'))
   await archive.eventExtractionSettled()
+  const consolidate = await import(url('director/consolidate.js'))
+  await consolidate.summaryProofreadSettled()
   const rebuilt = store.getRunningMemory(forkA.id)
   ok(
     '取写作上下文后后台补建（按现有 4 章重建）',

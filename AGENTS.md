@@ -15,7 +15,7 @@
   「写小说」= 和导演 agent 聊天、做选择；正文等一切内容由 agent 调工具落库。版本号从 v3.0.0 起，v1 旧数据不迁移。
 - **目录**：
   - `src/main/` 电脑端：`index.ts`（启动序列）、`server.ts`（HTTP + SSE）、`tray.ts`、`jobs.ts`（任务队列）、`db.ts` + `store.ts`（分叉树数据层）、`agent/`（`loop.ts` 循环、拦截工具与子智能体运行器、`writer.ts` 写作子智能体（提示 / 交稿主持 / 回执）、`tools.ts` CRUD 工具、`evidence.ts` 沉淀证据校验）、
-    `director/`（`callJson.ts` LLM 调用与重试、`prompts.ts`、`context.ts` 写作简报、`storyRecap.ts` 前情梗概合并、`archive.ts` 事件时间线与人物已知清单、`steps.ts`、`onboard.ts`）、`handlers/`（invoke handler 按域拆）、`backup.ts`、`lint.ts`、`searchIndex.ts`（分词 + FTS5 索引）、`search.ts`（全书检索 + 相关前情）、`config.ts`、`usage.ts`、`samples.ts`、`sampleParse.ts`（范文切节）、`llm.ts`、`llmOpenai.ts`、`broadcast.ts`、`eventSink.ts`（事件出口）、`connect.ts`（连接地址）、`paths.ts`（数据目录）、`serverState.ts`（服务状态）、`autostart.ts`（开机自启）、`buildInfo.ts`（构建指纹）
+    `director/`（`callJson.ts` LLM 调用与重试、`prompts.ts`、`context.ts` 写作简报、`storyRecap.ts` 前情梗概合并与整份重建、`archive.ts` 事件时间线与人物已知清单、`consolidate.ts` 纪要对照原文校对、`consolidation.ts` 巩固任务（挂在审计上）、`styleProfile.ts` 文风画像与审读风格节、`steps.ts`、`onboard.ts`）、`handlers/`（invoke handler 按域拆）、`backup.ts`、`lint.ts`、`searchIndex.ts`（分词 + FTS5 索引）、`search.ts`（全书检索 + 相关前情）、`config.ts`、`usage.ts`、`samples.ts`、`sampleParse.ts`（范文切节）、`llm.ts`、`llmOpenai.ts`、`broadcast.ts`、`eventSink.ts`（事件出口）、`connect.ts`（连接地址）、`paths.ts`（数据目录）、`serverState.ts`（服务状态）、`autostart.ts`（开机自启）、`buildInfo.ts`（构建指纹）
   - `src/shared/`：`contract.ts`（zod 契约，单一事实源）、`types.ts`、`providers.ts`（provider 预设与模型槽）
   - `mobile/`：手机端独立 vite 应用（React 19 + Tailwind v4 + TanStack Query + zustand），产物 `dist-mobile/`
   - `mobile-app/`：Capacitor 壳 + Android 工程（原生插件 `ApkUpdaterPlugin`、`ExportPlugin`、`AppRestartPlugin`）
@@ -53,8 +53,9 @@
 - **模块纪律**：tsc 直出 ESM、无 bundler，`module=NodeNext`——相对 import 必须带 `.js`，目录导入要写到文件（`./handlers/index.js`）。两套 tsconfig 都是 `strict` + `noUncheckedIndexedAccess` + `erasableSyntaxOnly`（不写 enum、参数属性这类不可擦除语法）。
 - **数据层**（`db.ts` + `store.ts`）：内置 `node:sqlite`，**一律不用原生模块**。表：books / lines / chapters / chapter_versions / cards / characters / foreshadows / memories / messages / jobs / samples / sample_sections /
   events / character_knowledge / archive_marks（阶段二的全书档案）。
-  `SCHEMA_VERSION`（`PRAGMA user_version`，现为 4）——改表结构或 migrate 时 +1，老库升级前自动留快照。
+  `SCHEMA_VERSION`（`PRAGMA user_version`，现为 5）——改表结构或 migrate 时 +1，老库升级前自动留快照。
   `characters.aliases`（人物别称，JSON 数组，v4 加的列）由 `appendCharacterAliases` 只增不删地追加，别称是正文怎么叫这个人的检索线索、不是人物的所知。
+  v5（阶段三）加的列：`archive_marks.summary_hash`（纪要校对指纹，'' = 没校对过）与 `summary_prev`（校对改写前的旧纪要留痕）、`books.style_profile`（文风画像 JSON，'' = 还没有）。
   全文索引 `search_fts`（FTS5 虚表，只有章节正文段落）**不在 SCHEMA 里**：由 `searchIndex.ts` 第一次用到时探测着建，本机 SQLite 不带 FTS5 也不影响开库。
 - **分叉树**：每本书一条激活线，可从任意章之后开新线；不分卷、不合并、无状态机、无真删除（一切重来 = 分叉）。
   - `effectiveChapters(lineId)` = 分叉点章所在线的有效章里到它为止（含）的前缀 + 本线章节按序拼接，是分叉树的核心读操作——**按位置截取**，分叉点章可以是直接父线的章，也可以是更早祖先线继承下来的章。
@@ -78,12 +79,15 @@
   `job:approvePlan [jobId, feedback?]` 后入队 → `runAgentLoop(mode:'chapter')`：`get_write_context` → 主智能体写任务简报、`write_chapter_draft` 派写作子智能体（分段交稿 → 自检有 major 就退回写手自己改，最多 2 次 → 交回执）→ `commit_chapter`（纪要缺省用回执里的）→ 沉淀（evidence 照抄回执原句）→ `finish`。
   回给主智能体的只有章题 / 字数 / 自检报告 / 纪要与沉淀线索，不回灌全文（要核对用 `read_last_draft`）。
   沉淀必须带证据：写章任务里 `save_card` / `save_foreshadow` 要附本章原句（`evidence`），服务端核对原句确在正文里才落库（见 `agent/evidence.ts`）；聊天模式由作者点名，不强制。
-  有效章数每满 8 章自动排一次后台审计（章数 < 2 不审计）。**写完停手**，agent 不自动续写。
+  有效章数每满 8 章自动排一次后台审计（章数 < 2 不审计）；审计 = 原审计 + 巩固（见下文「纪要校对与巩固任务」）。**写完停手**，agent 不自动续写。
 - **前情梗概（长期记忆）**（`director/storyRecap.ts`）：每条线一行 `running` 梗概（`memories.kind`），新章入书后把新章纪要并进去、**原地更新**，
   固定四段（主线脉络 / 伏笔状态·已埋已回收 / 人物关系 / 时间地点），目标 1500 字、超 2200 字先让模型压一次、仍超硬截。
   全部 fire-and-forget：失败只记日志并冷却 60 秒，绝不让写章任务失败；同一条线同时只跑一个合并循环。
   没有梗概（或落后于章）时，`get_write_context` / `delete_last_chapter` 之后在后台补建；删末章盖到梗概时删行待重建，不做「反合并」。
   旧的逐章压缩块（`kind=legacy`）只读保留、不再新增，仅在首次合并时当参考材料、没有 `running` 时回退注入。
+  纪要被系统校对改写（阶段三，`consolidate.ts`）后，已并进梗概的章按新纪要更正（合并请求里的「纪要已更正的章」段，不重写纪要）；
+  巩固任务时整份重建（`rebuildRunningRecap`：全部纪要 + 最近 30 章事件时间线 + 旧梗概作参考 → 新梗概，主线脉络为空 / 不足三段有内容 /
+  新梗概不足旧的一半都算不合格），失败或不合格保留旧的；重建与合并同线串行，结束后把被挡下的合并接着做。
   改稿（`revise_chapter` / `job:startRevise`）成功后同样走后台：按新正文重写该章纪要，再对梗概做增量合并。
   改到子线也继承的章（在分叉点之前）时，那些线的梗概行删掉，下次进入时整份重建；它们的合并恰好在跑，那步作废、下一步重算。
 - **事件时间线与人物已知清单（全书档案）**（`director/archive.ts`，阶段二）：每章入书后用 utility 槽按正文抽 3-10 条事件（类型 事件 / 关系变化 / 地点转移 / 伏笔、涉及人物、地点、一句话描述、本章原句；提示词点名必记类别——关键行动、**没名字的新出场人物**、新物件、地点转移、关系变化、伏笔、人物得知的信息），
@@ -105,6 +109,24 @@
   `archive_marks` 记每章抽取时的正文指纹——没抽过或正文改过（`noteRevisedForArchive`）的章才抽，抽过且没变不重复调模型，长书回填新的先抽（每轮至多 60 章）。
   钩子：入书（`jobs.onChapterCommitted`）、`get_write_context` / `delete_last_chapter` 后补建、三条改稿路径成功后重抽；删末章时它的事件 / 所知 / 抽取记录随章级联删除。
   同一章被多条线共享时，同名人物在各线的副本各记一份所知。
+- **纪要校对与巩固任务（长期记忆阶段三）**——作者保留最终决定权：任何情况下不自动改正文，设定卡 / 人物状态 / 伏笔的不一致只作为建议，系统整理的内容一律标「以正文为准」，不新增确认步骤。
+  - **纪要校对**（`director/consolidate.ts`）：章节纪要是写手顺手写的，混进过正文没有的用词（「灰袍」只在纪要里）。没校对过的章（`archive_marks.summary_hash` 对不上当前纪要）由 utility 槽
+    （身份行「你是章纪要校对员」）对照本章正文核对：模型只给「纪要里哪一截 → 正文里的哪种说法 + 依据原句」，服务端用 `evidence.ts` 同一套归一化逐条核对
+    （指认的那一截确不在正文、替换的说法确在正文、依据原句确在正文），过了核对的才**机械替换**进纪要——不让模型整段重写（重写出来的话没法核对）。
+    只改 `chapters.summary`、正文不动；改写前的旧纪要留痕在 `archive_marks.summary_prev` 与日志，没过核对的指认逐条留痕。改过就通知梗概按新纪要更正
+    （storyRecap 经 `onSummaryCorrected` 登记回调，两个模块不互相 import）。入书后与 `get_write_context` 后后台跑，每轮至多 20 章、新的先校；改稿重写纪要后顺手安排校对。
+  - **巩固任务**（`director/consolidation.ts`）：每个审计任务（含手动「跑一次全书审计」）出完原报告后另调 utility 槽（身份行「你是设定巩固员」）——
+    对照最近 4 章原文与事件时间线复核设定卡 / 人物状态 / 伏笔，不一致进报告的「设定卡复核 / 人物状态复核 / 伏笔复核」发现（只是建议）；
+    把正文里立住、设定里没有的事实提炼成新卡（非钉选、`tags` 标「系统整理」、`data` 附整理说明 / 依据原句 / 出处；依据原句核对、与现有卡同题（去空白标点比）不重复、每次至多 5 张）。
+    再整份重建前情梗概（先等后台校对至多 45 秒）与刷新文风画像，结果都进报告；总评后追加「【巩固】…」一段。与原审计分开调用、分别兜底：
+    任一步失败只记日志、在报告里写明「没做成」，审计任务照常 done。聊天里的审计（`actions.audit`）只出文本报告，不做巩固。
+  - **文风画像**（`director/styleProfile.ts`，`books.style_profile` 每本书一份）：确定性统计纯代码算——「字」= 字母 / 数字 / 汉字（不含标点空白），句以 `。！？…` 分，
+    短句 = 10 字以内，对白 = 引号内的字，人称按旁白（去引号内）里「我」与「他 / 她 / 它」的次数比（少于 20 次不下结论、超 1.5 倍才算），高频词用 `Intl.Segmenter` 分词、去人物名与停用词；
+    模型（身份行「你是文风画像师」）看近 5 章开头提炼 3–6 条要点、各带原句核对，对不上就丢。巩固时刷新；不足 2 章有正文不画像。
+    写作子智能体系统提示在作者的文风设置与范文**之后**附「本书既有文风（系统整理，供参照）」，不覆盖作者设置；审读 / 审计的提示也带它。
+  - **审读的「风格」一节**：审读主调用之后另调一次（身份行「你是文风审读员」），对照作者文风设置 / 画像 / 前几章开头指出偏离，引句逐条核对本章正文；
+    确定性指标不调模型——字数偏离目标（超出 ±20% 才提）、高频口癖（某词本章密度 ≥ 其余章节 3 倍且够密；常见叙事口癖词门槛低些，场景词要密得多，作者的正向词不算）。
+    报告里多出「风格」「风格偏离」「风格·指标」几条发现与至多 2 条风格建议，只建议不改稿；模型那步失败只是少它，审读照常出。
 - **写作简报**（`director/context.ts` 的 `buildStoryBrief`）：主智能体与写作子智能体共用同一份上下文——钉选设定 → 前情梗概 → 人物现状 → 未闭合伏笔 → 本章出场人物人设（含「已知」清单）→ 相关设定卡 → 相关前情 → 近 8 章纪要 → 已批准的本章计划。
   写作子智能体的记忆简报以任务简报作 focus，会多带出场人物的人设（`characters.data`，最多 6 人，各带最近 6 条「已知」）与相关设定卡（非钉选里本章提到的，带完整 `data`，最多 5 张）；本章出场人物按**全部称呼**认（`store.mentionsCharacter`：本名或别称在简报里出现，简报写「船娘」也算点到柳三娘），人物现状 / 出场人物一行带「又称」；
   **相关前情**（`search.pickRelated`）按简报里的人物（本名或别称匹配）与关键词（分词，书里已有名目的优先、写作指令用词排除）挑最相关 6 条事件（人物 ×3 + 关键词 ×2/1，同分取较新的章）+ 至多 3 段原文摘句，都带章号，整段 ≤1500 字、标题注明「系统自动整理，以正文为准」；没有简报文本的通用简报只带最近 5 条事件。
@@ -160,12 +182,14 @@
   临时目录建在 `%LOCALAPPDATA%\Temp`（`nm-` 前缀），每套用完自己删——公共收尾在 `scripts/temp-dir.mjs`（先等子进程退出、关本进程的 sqlite 句柄，再删；被占用就重试）。
   总入口每套跑前 / 跑后比对 Temp 下的 `nm-*` 目录，留下没删的点名并判该套失败。
   - LLM 桩（`smoke-m3-stub.mjs` 端口 3923、`smoke-llm-stub.mjs` 端口 3922）是**队列式**的：每来一次 `/v1/chat/completions` 弹出下一个预设响应，调用顺序一变就全盘错位。改 prompt 步数或增减工具调用轮，都要同步改队列。
-    后台记忆调用（前情梗概合并 / 改稿后重写章纪要，身份行在 `director/storyRecap.ts`；章后抽事件时间线「你是全书档案维护员」、已知清单补问「你是人物所知记录员」，身份行都在 `director/archive.ts`）与主链路并发到达、顺序不定，走桩的**旁路应答**（按系统提示的身份行识别，不吃队列）；新增后台模型调用照此办理，不要去关功能迁就队列——三个桩（`smoke-m3-stub` / `smoke-writer-subagent` / `smoke-memory`）要一起加，漏一个就会吃掉别的队列。
+    后台记忆调用（前情梗概合并 / 改稿后重写章纪要 / 整份重建，身份行在 `director/storyRecap.ts`；章后抽事件时间线「你是全书档案维护员」、已知清单补问「你是人物所知记录员」，身份行都在 `director/archive.ts`；纪要校对「你是章纪要校对员」在 `director/consolidate.ts`；巩固「你是设定巩固员」在 `director/consolidation.ts`；文风画像「你是文风画像师」与审读风格节「你是文风审读员」在 `director/styleProfile.ts`）与主链路并发到达、顺序不定，走桩的**旁路应答**（按系统提示的身份行识别，不吃队列）；新增后台模型调用照此办理，不要去关功能迁就队列——三个桩（`smoke-m3-stub` / `smoke-writer-subagent` / `smoke-memory`）要一起加，漏一个就会吃掉别的队列。
     子智能体的调用与主循环嵌套到达，同样按 system 身份行路由到**独立队列**（`WRITER_QUEUE` / `RESEARCH_QUEUE`，不吃主队列；身份行「你是写作子智能体」在 `agent/writer.ts`、「你是只读调查员」在 `agent/loop.ts`）。写章队列里没有正文响应：交稿、退回、回改、回执都在写手队列里。
   - `smoke-memory.mjs` 不起 dist 服务：直接调 dist 模块，模型请求打到脚本内的桩（端口 3980），合并是否落库靠 `storyRecapSettled()` 等待。
-  - `smoke-memory-archive.mjs`（全书档案，桩端口 3978）同样直调 dist 模块：v2 旧库迁到最新后旧数据一行不少、v3 库带着档案数据升到 v4 一行不少、事件抽取与原句校验（丢弃的逐条进日志）、已知清单上限与补问（最多一次、仍为空只记日志）、别称落库与核对 / 按本名查到用别称写的段并标注 / 相关前情认得出别称 / 摘句必须关键词共现 / 分叉带走、检索命中带章号与出处 / 短词兜底 / 只在纪要命中的标注、改稿重抽与索引同步、删末章、分叉线章号与所知继承、抽取失败冷却；
+  - `smoke-memory-archive.mjs`（全书档案，桩端口 3978）同样直调 dist 模块：v2 旧库迁到最新后旧数据一行不少、v3 库带着档案数据升到最新（现为 v5）一行不少、事件抽取与原句校验（丢弃的逐条进日志）、已知清单上限与补问（最多一次、仍为空只记日志）、别称落库与核对 / 按本名查到用别称写的段并标注 / 相关前情认得出别称 / 摘句必须关键词共现 / 分叉带走、检索命中带章号与出处 / 短词兜底 / 只在纪要命中的标注、改稿重抽与索引同步、删末章、分叉线章号与所知继承、抽取失败冷却；
     二轮修正：事件被丢时连带丢的「得知」留痕并触发补问（已知清单有内容也补问、与已记的同一件事不重复落事件）、别称残词被拒并留痕、「无」不留痕、出场人物没报称呼时补问顺带问出并落库（人人都报上时补问不带称呼段）、两处提示词的必答措辞与方向正反例；
     三轮修正：正文有报名字迹象而已知里只有别的类型时补问一次并救回「X得知Y名叫Z」（任务点名只补姓名 / 身份类、带正反例）、没有迹象 / 已有姓名类所知 / 没人出场时不补问、补问没补回只记日志；抽取是否落库靠 `eventExtractionSettled()` 等待。
+  - `smoke-memory-consolidate.mjs`（阶段三「巩固与风格」，桩端口 3972）同样直调 dist 模块（审计走 `jobs.startAudit`，在本进程内跑完）：v4 库升到 v5 一行不少；纪要校对正反例（改对只动 summary、没过核对的指认逐条留痕、核对无误只记指纹、改过梗概按新纪要更正、换库不写回、失败冷却、取上下文后补校每轮至多 20 章新的先校）；
+    巩固任务（不一致只建议、提炼卡带原句 / 同题不重复 / 超限截断、挂在审计上原报告照出、巩固全失败审计照样 done）、梗概重建成功与回退、文风画像统计口径手算对照与写手提示附文风、审读风格节；校对是否落库靠 `summaryProofreadSettled()` 等待。
   - `smoke-writer-subagent.mjs` 自带按身份行路由的桩（端口 3976）并订阅 SSE，覆盖交稿 / 退回 / 回执 / 超轮 / 取消 / 三条改稿路径，以及时间轴可见性（派写手卡带简报、写手的卡带累计字数、进度事件与 payload 落库、卡片详情不带正文）。
   - 桩开关：`SKIP_ONBOARD=1`（已开书续写）、`CHAT_FIRST=1`、`CHAT_IN_QUEUE=0`、`AGENT_MODE=1`、`PLAN_MODE=1`、`SUBAGENT=1`。带 LLM 的冒烟脚本都设 `negativeWords`（如 `['忽然']`），对齐桩的写手队列（交两段 → 被退回 → 改 → 复检 → 回执）。
 
@@ -199,6 +223,7 @@
 21. **FTS5 虚表不能写进 `db.ts` 的 SCHEMA**：本机 SQLite 若不带 FTS5，`db.exec(SCHEMA)` 会直接抛、整库打不开。`search_fts` 由 `searchIndex.ts` 探测着建（带不了就退回 LIKE + 内存打分），每次换库后重新探测。
     另外 `tsc` 报类型 / 语法错误时照样会吐 `dist`（没开 `noEmitOnError`）——build 报错后别拿 dist 跑冒烟，那可能是半新半旧的产物；冒烟前先看 build 的退出码。
 22. **别称常是本名的一部分（「三娘」⊂「柳三娘」）**：拿 `includes` 判断「查询 / 这段用了哪个称呼」会两头出错——查询写本名时别称被子串匹配吞掉、不展开；正文写本名的段被标成「以『三娘』称呼」。判断前先把同一人物更长的称呼遮掉（`search.ts` 的 `termAt`），只认露在外面的出现；只是判断「有没有提到这个人」则子串匹配就够。
+23. **带超时的等待要把计时器清掉**：`Promise.race([等的事, new Promise(r => setTimeout(r, ms))])` 里的事先办完了，计时器照样吊着事件循环到超时——冒烟脚本会白等到超时才退出（`summaryProofreadSettled` 的 45 秒上限曾让 `smoke-memory-consolidate` 多跑 45 秒）。等完后 `clearTimeout`。
 
 ## 入口
 

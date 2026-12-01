@@ -10,6 +10,8 @@ import {
 } from './broadcast.js'
 import { noteRevisedForArchive, scheduleEventExtraction } from './director/archive.js'
 import { isQuotaError } from './director/callJson.js'
+import { scheduleSummaryProofread } from './director/consolidate.js'
+import { consolidateAfterAudit } from './director/consolidation.js'
 import {
   applyRevisePlan,
   genAudit,
@@ -381,9 +383,10 @@ async function runAgentChapterJob(
       })
       const b2 = getBook(job.bookId)
       if (b2) {
-        // 前情梗概后台合并 + 事件时间线后台抽取（都 fire-and-forget：失败只记日志，绝不让写章任务受影响）
+        // 前情梗概后台合并 + 事件时间线后台抽取 + 纪要后台校对（都 fire-and-forget：失败只记日志，绝不让写章任务受影响）
         scheduleStoryRecap(job.lineId)
         scheduleEventExtraction(job.lineId)
+        scheduleSummaryProofread(job.lineId)
         const n = effectiveChapters(job.lineId).length
         if (n > 0 && n % 8 === 0) maybeQueueAudit(job.bookId, job.lineId)
       }
@@ -559,6 +562,14 @@ async function runAuditJob(job: Job, signal: AbortSignal): Promise<Job | null> {
   }))
   const latestTwo = chapters.slice(-2)
   const report = await genAudit(book, job.lineId, recent, latestTwo, signal)
+  // 审计升级为巩固任务（阶段三）：原审计出了报告才算数，巩固是加分项——分开调用、分别兜底，
+  // 失败只记日志、在报告里写明，不让审计任务失败；每一步喂狗（巩固要多调几次模型）
+  const outcome = await consolidateAfterAudit(book, job.lineId, chapters, {
+    signal,
+    tick: () => updateJob(job.id, { watchdogAt: Date.now() })
+  })
+  report.findings.push(...outcome.findings)
+  if (outcome.summary) report.verdict = `${report.verdict}\n\n${outcome.summary}`
   note(job.id, 'report', '全书审计报告已出')
   return finishJob(job.id, { state: 'done', step: 'report', payload: { report }, watchdogAt: 0 })
 }

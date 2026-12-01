@@ -253,7 +253,7 @@ try {
     '新表 events / character_knowledge / archive_marks 就位',
     ['events', 'character_knowledge', 'archive_marks'].every((t) => tables.includes(t))
   )
-  ok('结构版本号升到 4', db.prepare('PRAGMA user_version').get().user_version === 4)
+  ok('结构版本号升到 5', db.prepare('PRAGMA user_version').get().user_version === 5)
   ok(
     '人物表补了别称列 aliases，存量人物起初没有别称',
     db
@@ -1412,7 +1412,7 @@ try {
       JSON.stringify(factsOf(liu.id, chF.id)) === JSON.stringify(['缆绳又松了，得重新系过'])
   )
 
-  // v3 库带着已有的档案数据升到 v4：补别称列，一行不少，升级前再留一份快照
+  // v3 库带着已有的档案数据升到当前版本：补别称列（v4）与纪要校对指纹（v5），一行不少，升级前再留一份快照
   const beforeUpgrade = {
     books: count('books'),
     lines: count('lines'),
@@ -1432,8 +1432,8 @@ try {
   raw3.close()
   const db4 = dbMod.getDb()
   ok(
-    'v3 → v4：版本号 4、别称列就位、书 / 线 / 章 / 人物 / 事件 / 所知 / 抽取记录一行不少、升级前又留了快照',
-    db4.prepare('PRAGMA user_version').get().user_version === 4 &&
+    'v3 → v5：版本号 5、别称列就位、书 / 线 / 章 / 人物 / 事件 / 所知 / 抽取记录一行不少、升级前又留了快照',
+    db4.prepare('PRAGMA user_version').get().user_version === 5 &&
       db4
         .prepare('PRAGMA table_info(characters)')
         .all()

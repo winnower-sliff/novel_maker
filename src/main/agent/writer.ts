@@ -3,6 +3,7 @@ import { StepError } from '../director/callJson.js'
 import { buildStoryBrief } from '../director/context.js'
 import { bookBasics, redlineBlock, styleBlock, wordListBlock } from '../director/prompts.js'
 import { replaceLiteral, selfCheck } from '../director/steps.js'
+import { styleProfileBlock } from '../director/styleProfile.js'
 import * as store from '../store.js'
 import { evidenceInText } from './evidence.js'
 import { READ_TOOLS, type ToolInterceptor, type ToolResult, toolDefs } from './tools.js'
@@ -143,7 +144,7 @@ ${bookBasics(book)}
 ${redlineBlock(book)}
 ${wordListBlock(book)}
 ${styleBlock(book)}
-${styleSampleBlock(book)}
+${styleSampleBlock(book)}${styleProfileBlock(book.id)}
 
 ## 本章目标字数
 ${targetBlock}

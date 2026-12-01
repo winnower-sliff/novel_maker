@@ -3,6 +3,7 @@ import { lintChapter } from '../lint.js'
 import { callJson } from './callJson.js'
 import { type BriefFocus, buildStoryBrief } from './context.js'
 import { bookBasics, directorPersona, redlineBlock, styleBlock, wordListBlock } from './prompts.js'
+import { reviewStyle, styleProfileBlock } from './styleProfile.js'
 
 /**
  * 写作子步骤（供 jobs.ts 编排、agent 工具调用）：
@@ -13,9 +14,19 @@ import { bookBasics, directorPersona, redlineBlock, styleBlock, wordListBlock } 
 
 const WRITER_SLOT = 'writer' as const
 
-/** 书的稳定信息（基础信息/红线/正负词/文风）+ 写作简报：改稿、审读、审计、诊断共用这一份 */
-function base(book: Book, lineId: string, focus?: BriefFocus): string {
-  return `${bookBasics(book)}${redlineBlock(book)}${wordListBlock(book)}${styleBlock(book)}\n\n${buildStoryBrief(book, lineId, focus)}`
+/**
+ * 书的稳定信息（基础信息/红线/正负词/文风）+ 写作简报：改稿、审读、审计、诊断共用这一份。
+ * 判断文风的步骤（审读、审计）带上本书既有文风画像（系统整理的参照，有画像才出这一节）。
+ */
+function base(
+  book: Book,
+  lineId: string,
+  focus?: BriefFocus,
+  opts: { styleProfile?: boolean } = {}
+): string {
+  return `${bookBasics(book)}${redlineBlock(book)}${wordListBlock(book)}${styleBlock(book)}${
+    opts.styleProfile ? styleProfileBlock(book.id) : ''
+  }\n\n${buildStoryBrief(book, lineId, focus)}`
 }
 
 // ── selfcheck（W6：零成本 lint；写作子智能体用它主持退回与入书） ──────────────
@@ -180,7 +191,7 @@ export async function genReview(
   chapter: Chapter,
   signal?: AbortSignal
 ): Promise<AgentReport> {
-  const ctx = base(book, lineId)
+  const ctx = base(book, lineId, undefined, { styleProfile: true })
   const report = await callJson<AgentReport>({
     slot: 'reviewer',
     system: REVIEWER_PERSONA,
@@ -198,7 +209,13 @@ verdict 是 100 字内总评。score 是 1-5 总分。suggestions 给 0-3 条可
     signal
   })
   if (!report?.verdict) throw new Error('模型未产出有效审读报告')
-  return normalizeReport(report, 'review')
+  const normalized = normalizeReport(report, 'review')
+  // 「风格」一节（阶段三）：本章与既有文风 / 前几章 / 作者文风设置的偏离（引句逐条核对本章正文）+ 确定性指标；
+  // 只给建议、不改稿。这一节自己兜底，模型那步失败只是少它，不让审读失败
+  const style = await reviewStyle(book, lineId, chapter, signal)
+  normalized.findings.push(...style.findings)
+  normalized.suggestions.push(...style.suggestions)
+  return normalized
 }
 
 export async function genAudit(
@@ -208,7 +225,7 @@ export async function genAudit(
   latestTwo: Chapter[],
   signal?: AbortSignal
 ): Promise<AgentReport> {
-  const ctx = base(book, lineId)
+  const ctx = base(book, lineId, undefined, { styleProfile: true })
   const report = await callJson<AgentReport>({
     slot: 'reviewer',
     system: REVIEWER_PERSONA,
@@ -216,7 +233,7 @@ export async function genAudit(
 
 ## 任务
 对本书最近章节做跨章审计（三个固定维度+自由补充）：
-1. 文风漂移：最近文风是否偏离开书定的文风（对照上文文风设定），是否趋同平淡。
+1. 文风漂移：最近文风是否偏离开书定的文风（对照上文文风设定，以及「本书既有文风」画像——如有），是否趋同平淡。
 2. 剧情空转：最近几章是否有实质推进（人物目标/关系/信息量/伏笔任一前进才算），连续 2 章无推进要标 bad。
 3. 连续性：时间线/地点/人物状态/已知信息是否有前后矛盾。
 

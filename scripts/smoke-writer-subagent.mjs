@@ -64,7 +64,7 @@ const NEW_TEXT = REWRITE_PARAS.join('\n\n')
 
 // ── 桩：按 system 身份行路由（后台记忆调用旁路应答；写手与主智能体各吃各的队列） ──
 
-/** 身份行定义在 src/main/agent/writer.ts、src/main/director/storyRecap.ts 与 src/main/director/archive.ts，改了要同步这里 */
+/** 身份行定义在 src/main/agent/writer.ts、src/main/director/storyRecap.ts、src/main/director/archive.ts、src/main/director/consolidate.ts、src/main/director/consolidation.ts 与 src/main/director/styleProfile.ts，改了要同步这里 */
 const WRITER_MARK = '你是写作子智能体'
 const SIDE = [
   [
@@ -94,7 +94,29 @@ const SIDE = [
     })
   ],
   // 已知清单补问（整章没抽到「得知」时追加的一次后台调用）：回空即可
-  ['你是人物所知记录员', JSON.stringify({ learned: [] })]
+  ['你是人物所知记录员', JSON.stringify({ learned: [] })],
+  // 纪要对照原文校对（阶段三，入书后与取写作上下文后的后台调用）：这套只验主链路，纪要不动
+  ['你是章纪要校对员', JSON.stringify({ fixes: [] })],
+  // 巩固任务（阶段三，审计出完报告后）：这套不跑审计，回空即可
+  ['你是设定巩固员', JSON.stringify({ inconsistencies: [], newCards: [] })],
+  // 巩固时整份重建前情梗概（阶段三）：给一份合格的（主线脉络非空、至少三段有内容）
+  [
+    '你是前情梗概重建员',
+    JSON.stringify({
+      plot: '林岸借灯塔暗门出港。',
+      relations: '林岸与老周互相利用。',
+      timePlace: '退潮夜，外海。'
+    })
+  ],
+  // 巩固时刷新文风画像（阶段三）：原句出自 PARAS（系统核对原句确在近几章节选里才留这条）
+  [
+    '你是文风画像师',
+    JSON.stringify({
+      points: [{ text: '冷硬克制，情绪藏在动作里。', evidence: '他没抬头，只把下巴朝海面一扬' }]
+    })
+  ],
+  // 审读的「风格」一节（阶段三，审读主调用之后另调一次）：这套不跑审读，回空即可
+  ['你是文风审读员', JSON.stringify({ level: 'good', overall: '', findings: [], suggestions: [] })]
 ]
 const queues = { main: [], writer: [] }
 const seen = []

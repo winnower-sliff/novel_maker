@@ -9,6 +9,7 @@ import type {
 } from '../../shared/types.js'
 import { snapshotDb } from '../db.js'
 import { knowledgeText, scheduleEventExtraction } from '../director/archive.js'
+import { scheduleSummaryProofread } from '../director/consolidate.js'
 import { buildWriteContext } from '../director/context.js'
 import { scheduleStoryRecap } from '../director/storyRecap.js'
 import { chapterNoOfLabel } from '../sampleParse.js'
@@ -856,9 +857,11 @@ export function execTool(name: string, input: Record<string, unknown>, ctx: Tool
     case 'get_write_context': {
       const { book, lineId } = ctxLine(ctx)
       const data = writeContextOf(book, lineId)
-      // 本线还没有前情梗概 / 事件时间线（或落后于章、或改过稿）：后台补建/补跑一次，不动这次返回的内容
+      // 本线还没有前情梗概 / 事件时间线（或落后于章、或改过稿）：后台补建/补跑一次，不动这次返回的内容；
+      // 没校对过的纪要也在后台补校（每轮至多 20 章）
       scheduleStoryRecap(lineId)
       scheduleEventExtraction(lineId)
+      scheduleSummaryProofread(lineId)
       return { ok: true, summary: '取写作上下文', data }
     }
     case 'search_project': {

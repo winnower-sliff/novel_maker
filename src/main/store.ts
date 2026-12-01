@@ -22,7 +22,8 @@ import type {
   MemoryKind,
   SampleInfo,
   StoryEvent,
-  StoryLine
+  StoryLine,
+  StyleProfile
 } from '../shared/types.js'
 import { getDb, snapshotDb } from './db.js'
 import { parseSampleSections } from './sampleParse.js'
@@ -311,6 +312,27 @@ export function updateBook(id: string, patch: BookPatch): Book | null {
     .prepare(`UPDATE books SET ${set.join(', ')} WHERE id = ?`)
     .run(...vals)
   return getBook(id)
+}
+
+/** 本书的文风画像（阶段三）；没有（还没正文 / 还没巩固过）或存坏了返回 null */
+export function getStyleProfile(bookId: string): StyleProfile | null {
+  const r = getDb().prepare('SELECT style_profile FROM books WHERE id = ?').get(bookId) as
+    | { style_profile?: string }
+    | undefined
+  if (!r?.style_profile) return null
+  try {
+    const p = JSON.parse(r.style_profile) as StyleProfile
+    return p && p.version === 1 && p.stats ? p : null
+  } catch {
+    console.warn(`[store] 书 ${bookId.slice(0, 8)} 的文风画像存坏了，当作没有`)
+    return null
+  }
+}
+
+export function saveStyleProfile(bookId: string, profile: StyleProfile): void {
+  getDb()
+    .prepare('UPDATE books SET style_profile = ? WHERE id = ?')
+    .run(JSON.stringify(profile), bookId)
 }
 
 /** 删书（D4：真删除仅此与删线；删除前自动快照当日库） */
@@ -1105,6 +1127,52 @@ export function unarchivedChapters(chapters: Chapter[]): Chapter[] {
     ).map((r) => [r.chapter_id, r.content_hash])
   )
   return chapters.filter((c) => marks.get(c.id) !== contentHash(c.content))
+}
+
+/** 还没校对过、或纪要改过的章（纪要指纹对不上）：后台的纪要校对就补这些 */
+export function unproofreadChapters(chapters: Chapter[]): Chapter[] {
+  if (!chapters.length) return []
+  const marks = new Map(
+    (
+      getDb().prepare('SELECT chapter_id, summary_hash FROM archive_marks').all() as {
+        chapter_id: string
+        summary_hash: string
+      }[]
+    ).map((r) => [r.chapter_id, r.summary_hash])
+  )
+  return chapters.filter((c) => marks.get(c.id) !== contentHash(c.summary))
+}
+
+/**
+ * 记下「这一章的纪要已对照原文校对过」。改写过时把改写前的纪要留痕在 summary_prev（没改写就不动它）；
+ * 还没有抽取记录的章顺带建行，正文指纹留空 = 还没抽事件，unarchivedChapters 照旧认得出。
+ */
+export function markSummaryProofread(chapterId: string, summaryHash: string, previous = ''): void {
+  getDb()
+    .prepare(
+      `INSERT INTO archive_marks (chapter_id, content_hash, at, summary_hash, summary_prev) VALUES (?, '', 0, ?, ?)
+       ON CONFLICT(chapter_id) DO UPDATE SET summary_hash = excluded.summary_hash,
+         summary_prev = CASE WHEN excluded.summary_prev != '' THEN excluded.summary_prev ELSE archive_marks.summary_prev END`
+    )
+    .run(chapterId, summaryHash, previous)
+}
+
+/** 纪要对照原文改写：只改 summary、正文不动，同一事务里记下校对指纹与旧纪要 */
+export function applySummaryProofread(chapterId: string, summary: string, previous: string): void {
+  const db = getDb()
+  db.exec('BEGIN')
+  try {
+    db.prepare('UPDATE chapters SET summary = ?, updated_at = ? WHERE id = ?').run(
+      summary,
+      Date.now(),
+      chapterId
+    )
+    markSummaryProofread(chapterId, contentHash(summary), previous)
+    db.exec('COMMIT')
+  } catch (err) {
+    db.exec('ROLLBACK')
+    throw err
+  }
 }
 
 /** 这些人物的已知清单（按入书先后 = 故事顺序；每人至多 KNOWLEDGE_CAP 条） */

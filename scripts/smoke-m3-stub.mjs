@@ -2,7 +2,7 @@
  * M3 联调 LLM stub（独立进程，端口 3923）：队列 = 开书引导 4 轮 + 写作循环 5 步。
  * 用法：node scripts/smoke-m3-stub.mjs
  * 每收到一次 /v1/chat/completions 弹出下一个预设；队列空了回空 JSON。
- * 后台记忆调用（前情梗概合并 / 改稿后重写章纪要 / 章后抽事件时间线）与主链路并发到达，走旁路应答、不吃队列（见 SIDE_ROUTES）。
+ * 后台记忆调用（前情梗概合并 / 改稿后重写章纪要 / 章后抽事件时间线 / 纪要对照原文校对）与主链路并发到达，走旁路应答、不吃队列（见 SIDE_ROUTES）。
  * 子智能体（写作子智能体 / 只读调查员）按 system 身份行路由到各自的队列，不吃主队列（见 SUB_QUEUES）。
  */
 import { appendFileSync } from 'node:fs'
@@ -528,7 +528,7 @@ let served = 0
 const failTimes = (process.env.STUB_FAIL_TIMES ?? '').split(',').filter(Boolean).map(Number)
 // 旁路：后台记忆调用（章后合并前情梗概 / 改稿后重写章纪要 / 章后抽事件时间线）与 agent 主链路并发到达，
 // 不能吃队列——按系统提示首行的身份直接应答，不占队列、不计调用序号。
-// 身份行定义在 src/main/director/storyRecap.ts 与 src/main/director/archive.ts，改了要同步这里。
+// 身份行定义在 src/main/director/storyRecap.ts、src/main/director/archive.ts、src/main/director/consolidate.ts、src/main/director/consolidation.ts 与 src/main/director/styleProfile.ts，改了要同步这里。
 const SIDE_ROUTES = [
   {
     mark: '你是前情梗概维护员',
@@ -566,6 +566,51 @@ const SIDE_ROUTES = [
     // 已知清单补问（整章没抽到「得知」时追加的一次后台调用）：这套只验主链路，回空即可
     mark: '你是人物所知记录员',
     text: JSON.stringify({ learned: [] })
+  },
+  {
+    // 纪要对照原文校对（阶段三，入书后与取写作上下文后的后台调用）：这套只验主链路，纪要不动
+    mark: '你是章纪要校对员',
+    text: JSON.stringify({ fixes: [] })
+  },
+  {
+    // 巩固任务（阶段三，审计出完报告后）：这套不走审计的巩固，回空即可
+    mark: '你是设定巩固员',
+    text: JSON.stringify({ inconsistencies: [], newCards: [] })
+  },
+  {
+    // 巩固时整份重建前情梗概（阶段三）：给一份合格的（主线脉络非空、至少三段有内容），免得被当成不合格丢掉
+    mark: '你是前情梗概重建员',
+    text: JSON.stringify({
+      plot: '林岸雾夜藏身雾津港七号泊位，藏进蔗糖筐随货船离港。',
+      relations: '林岸与蓑衣老船工：同行但互相警惕。',
+      timePlace: '夜，离港的货船蔗糖舱。'
+    })
+  },
+  {
+    // 巩固时刷新文风画像（阶段三）：原句出自 DRAFT（系统核对原句确在近几章节选里才留这条）
+    mark: '你是文风画像师',
+    text: JSON.stringify({
+      points: [
+        {
+          text: '短句为主，情绪藏在动作里。',
+          evidence: '林岸把呼吸压到最缓，整个人贴进缆桩的影子里。'
+        }
+      ]
+    })
+  },
+  {
+    // 审读的「风格」一节（阶段三，审读主调用之后另调一次）：第一条原句出自改稿后的正文（核对通过），
+    // 第二条是编的（系统核对对不上就丢）——m4 靠它验证风格节的引句核对
+    mark: '你是文风审读员',
+    text: JSON.stringify({
+      level: 'warn',
+      overall: '整体贴合冷硬短句，个别比喻偏软。',
+      findings: [
+        { quote: '光晕被雾泡开，像化开的盐雾', comment: '比喻偏软，与冷硬短句略有出入。' },
+        { quote: '这句原话本章正文里没有', comment: '编出来的偏离。' }
+      ],
+      suggestions: ['结尾一句改成动作收束。']
+    })
   }
 ]
 /** 请求的 system 提示（没有或解析失败回空串） */
