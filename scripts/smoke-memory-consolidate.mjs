@@ -251,10 +251,11 @@ try {
       .all()
       .map((c) => c.name)
   ok(
-    'v4 → v5：版本号 5；archive_marks 补 summary_hash / summary_prev、books 补 style_profile',
-    db.prepare('PRAGMA user_version').get().user_version === 5 &&
+    'v4 → v6：版本号 6；archive_marks 补 summary_hash / summary_prev、books 补 style_profile、chapter_versions 补 title / summary',
+    db.prepare('PRAGMA user_version').get().user_version === 6 &&
       ['summary_hash', 'summary_prev'].every((c) => cols('archive_marks').includes(c)) &&
-      cols('books').includes('style_profile')
+      cols('books').includes('style_profile') &&
+      ['title', 'summary'].every((c) => cols('chapter_versions').includes(c))
   )
   ok(
     '旧数据一行不少：书 / 线 / 章 / 设定卡 / 抽取记录',

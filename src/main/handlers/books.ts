@@ -1,6 +1,8 @@
 import type { ForeshadowStatus } from '../../shared/types.js'
 import { snapshotDb } from '../db.js'
+import { noteRevisedForArchive } from '../director/archive.js'
 import { buildStatusCard } from '../director/context.js'
+import { noteRevisedChapter } from '../director/storyRecap.js'
 import {
   activateLine,
   activeLine,
@@ -17,10 +19,12 @@ import {
   getCharacter,
   listBooks,
   listCards,
+  listChapterVersions,
   listCharacters,
   listForeshadows,
   listLines,
   listMessages,
+  restoreChapterVersion,
   saveCard,
   saveCharacter,
   saveForeshadow,
@@ -42,6 +46,8 @@ type Domain = Pick<
   | 'line:activate'
   | 'line:delete'
   | 'chapter:get'
+  | 'chapter:listVersions'
+  | 'chapter:restoreVersion'
   | 'card:list'
   | 'card:save'
   | 'card:delete'
@@ -99,6 +105,15 @@ export const bookHandlers: Domain = {
     return true
   },
   'chapter:get': (_ctx, [chapterId]) => getChapter(chapterId),
+  'chapter:listVersions': (_ctx, [chapterId]) => listChapterVersions(chapterId),
+  // 恢复旧版 = 再做一次留底后的替换：纪要重写 / 档案重抽 / 梗概合并与改稿走同一套后台刷新
+  'chapter:restoreVersion': (_ctx, [versionId]) => {
+    const chapter = restoreChapterVersion(versionId)
+    if (!chapter) throw new Error('留底版本不存在，或它所属的章已经不在了')
+    noteRevisedChapter(chapter.id)
+    noteRevisedForArchive(chapter.id)
+    return chapter
+  },
   'card:list': (_ctx, [lineId, kind, q]) => listCards(lineId, { kind, q }),
   'card:save': (_ctx, [input]) => {
     const card = saveCard(input)

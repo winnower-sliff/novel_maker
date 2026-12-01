@@ -1168,12 +1168,13 @@ ${rows}
           summary: '改稿未命中原文',
           data: '修改定位失败：find 引文在原文中找不到，请重新引用原文逐字片段。'
         })
-        /** 局部替换 / 改稿方案落到章上：自检只报告不入闸（字数类指令天然会偏离目标字数） */
+        /** 局部替换 / 改稿方案落到章上：自检只报告不入闸（字数类指令天然会偏离目标字数）；替换前旧版留底 */
+        const reviseReason = `${mode === 'free' ? '聊天' : '写章任务'}改稿（任务 ${jobId}）`
         const apply = (applied: ReviseApplied): ToolResult => {
           const clean = stripHtmlComments(applied.next)
           const report = lintChapter(clean, { bannedWords: b.negativeWords })
           throwIfAborted()
-          store.replaceChapterContent(chapterId, clean)
+          store.replaceChapterContent(chapterId, clean, reviseReason)
           // 后台按新正文重写该章纪要，并把前情梗概里涉及本章的说法更正（fire-and-forget，失败只记日志）
           noteRevisedChapter(chapterId)
           // 事件时间线与人物所知同样按新正文重抽（fire-and-forget）
@@ -1196,7 +1197,7 @@ ${rows}
         // 三条路径：edits 直改 → brief 整章重写（派写手）→ 只给 instruction 时由模型出改稿方案兜底
         const rawEdits: unknown = input.edits
         if (Array.isArray(rawEdits) && rawEdits.length) {
-          // 逐条校验后才落章：缺 replace 的半截 edit 若按「删除」应用，等于悄悄删正文（改章不留旧版）
+          // 逐条校验后才落章：缺 replace 的半截 edit 若按「删除」应用，等于悄悄删正文（旧版虽有留底，也不该这样误删）
           const edits: Array<{ find: string; replace: string }> = []
           for (const e of rawEdits) {
             const find = (e as { find?: unknown } | null)?.find
@@ -1246,7 +1247,7 @@ ${rows}
           }
           const clean = stripHtmlComments(outcome.content)
           throwIfAborted()
-          store.replaceChapterContent(chapterId, clean)
+          store.replaceChapterContent(chapterId, clean, reviseReason)
           noteRevisedChapter(chapterId)
           noteRevisedForArchive(chapterId)
           return {

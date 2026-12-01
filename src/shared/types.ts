@@ -285,8 +285,12 @@ export interface ChapterVersion {
   id: string
   chapterId: string
   content: string
+  /** 留底原因（哪类任务、任务 id） */
   reason: string
   wordCount: number
+  /** 旧版的章题与纪要（v6 起；更早的留底行为空 = 恢复时保持现值） */
+  title: string
+  summary: string
   createdAt: number
 }
 

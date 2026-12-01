@@ -6,6 +6,7 @@ import type {
   CardKind,
   Chapter,
   ChapterMeta,
+  ChapterVersion,
   Character,
   CharacterState,
   ChatMessageRow,
@@ -631,19 +632,110 @@ export function insertChapter(input: {
   return getChapter(id) as Chapter
 }
 
-/** 改章：直接替换（用户决策：不留旧版，改了就是改了） */
-export function replaceChapterContent(chapterId: string, content: string): Chapter | null {
+/** 每章留底的旧版上限：改稿留底是安全网不是版本史，30 版足够回到事故之前 */
+export const CHAPTER_VERSIONS_KEEP = 30
+
+/**
+ * 替换章正文前把旧版整份留底（章题 / 正文 / 纪要 + 原因），每章只留最近 CHAPTER_VERSIONS_KEEP 版。
+ * 正文没变不留：同文替换的「旧版」只是噪音。不动 updated_at（留底不是章节的修改）。
+ */
+function archiveChapterVersion(ch: Chapter, reason: string): void {
+  const db = getDb()
+  db.prepare(
+    `INSERT INTO chapter_versions (id, chapter_id, content, reason, word_count, title, summary, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(randomUUID(), ch.id, ch.content, reason, ch.wordCount, ch.title, ch.summary, Date.now())
+  db.prepare(
+    `DELETE FROM chapter_versions WHERE chapter_id = ? AND id NOT IN (
+       SELECT id FROM chapter_versions WHERE chapter_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?
+     )`
+  ).run(ch.id, ch.id, CHAPTER_VERSIONS_KEEP)
+}
+
+/**
+ * 改章：替换正文（旧版自动留底，见 archiveChapterVersion）。
+ * 2026-12-01 线上实锤：agent 自行逐章改了 268 处、改前正文无处可寻——「改了就是改了」自此改为「改了也留底」。
+ */
+export function replaceChapterContent(
+  chapterId: string,
+  content: string,
+  reason = ''
+): Chapter | null {
+  return replaceChapter(chapterId, { content }, reason)
+}
+
+/** 章的整份替换（正文 / 章题 / 纪要）：先留底再写，全文索引同步 */
+function replaceChapter(
+  chapterId: string,
+  next: { content: string; title?: string; summary?: string },
+  reason: string
+): Chapter | null {
   const db = getDb()
   const ch = getChapter(chapterId)
   if (!ch) return null
-  db.prepare('UPDATE chapters SET content = ?, word_count = ?, updated_at = ? WHERE id = ?').run(
-    content,
-    countWords(content),
-    Date.now(),
-    chapterId
-  )
-  indexChapterContent(chapterId, content)
+  const title = next.title ?? ch.title
+  const summary = next.summary ?? ch.summary
+  if (next.content !== ch.content || title !== ch.title || summary !== ch.summary)
+    archiveChapterVersion(ch, reason)
+  db.prepare(
+    'UPDATE chapters SET content = ?, word_count = ?, title = ?, summary = ?, updated_at = ? WHERE id = ?'
+  ).run(next.content, countWords(next.content), title, summary, Date.now(), chapterId)
+  indexChapterContent(chapterId, next.content)
   return getChapter(chapterId)
+}
+
+/** 某章的留底，新的在前 */
+export function listChapterVersions(chapterId: string): ChapterVersion[] {
+  return (
+    getDb()
+      .prepare(
+        'SELECT * FROM chapter_versions WHERE chapter_id = ? ORDER BY created_at DESC, rowid DESC'
+      )
+      .all(chapterId) as Record<string, unknown>[]
+  ).map(rowToVersion)
+}
+
+export function getChapterVersion(id: string): ChapterVersion | null {
+  const r = getDb().prepare('SELECT * FROM chapter_versions WHERE id = ?').get(id)
+  return r ? rowToVersion(r) : null
+}
+
+/**
+ * 恢复到某一留底版：先把现状留底（恢复本身也可撤回），再把旧版的章题 / 正文 / 纪要整份写回。
+ * v6 之前的留底没有章题与纪要（两列为空）：这两项保持现值不动。
+ */
+export function restoreChapterVersion(versionId: string): Chapter | null {
+  const v = getChapterVersion(versionId)
+  if (!v) return null
+  return replaceChapter(
+    v.chapterId,
+    {
+      content: v.content,
+      title: v.title || undefined,
+      summary: v.summary || undefined
+    },
+    `恢复前留底（回到 ${formatTime(v.createdAt)} 的版本）`
+  )
+}
+
+function rowToVersion(r: Record<string, unknown>): ChapterVersion {
+  return {
+    id: String(r.id),
+    chapterId: String(r.chapter_id),
+    content: String(r.content),
+    reason: String(r.reason ?? ''),
+    wordCount: Number(r.word_count ?? 0),
+    title: String(r.title ?? ''),
+    summary: String(r.summary ?? ''),
+    createdAt: Number(r.created_at)
+  }
+}
+
+/** 留底原因里的时间（本地时区，到分钟） */
+function formatTime(ms: number): string {
+  const d = new Date(ms)
+  const p = (n: number): string => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
 }
 
 /** 纪要摘要写回（入书时由 commit_chapter 写入；改稿后后台按新正文重写） */

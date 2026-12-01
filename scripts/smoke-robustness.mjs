@@ -7,10 +7,11 @@
  * 须先 npm run build（打的是 dist）。
  */
 import { spawn } from 'node:child_process'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { removeTempDir, stopChild } from './temp-dir.mjs'
 
 const PORT = 3958
@@ -184,6 +185,9 @@ const server = spawn(process.execPath, ['dist/main/index.js'], {
   stdio: 'inherit'
 })
 llm.listen(STUB_PORT, '127.0.0.1')
+let serverStopped = false
+let dbDir = ''
+let dbMod = null
 
 /** 等后台的档案抽取 / 纪要重写停下来（连续 1 秒没有新调用） */
 async function settleBackground(getCount) {
@@ -211,7 +215,7 @@ try {
   }
   ok(true, '服务就绪 /api/health')
 
-  const book = await invoke('book:create', { title: '健壮性冒烟之书', targetWords: 800 })
+  const book = await invoke('book:create', { title: '健壮性冒烟之书', targetWords: 150 })
   await invoke('book:update', book.id, { redlines: ['林岸不能死'], styleName: '冷硬短句' })
   await invoke('character:save', { lineId: book.activeLineId, name: '老周', role: '守塔人' })
   await invoke('character:save', { lineId: book.activeLineId, name: '林岸', role: '主角' })
@@ -231,7 +235,11 @@ try {
   )
   await waitJob((await invoke('job:startWrite', book.id)).id, '写第 1 章')
   const ch1 = (await invoke('book:get', book.id)).chapters[0]
-  ok((await invoke('chapter:get', ch1.id)).content === DRAFT, '第 1 章入书，正文=两段交稿')
+  const fresh = await invoke('chapter:get', ch1.id)
+  ok(
+    fresh.content === DRAFT && fresh.summary === RECEIPT_SUMMARY,
+    '第 1 章入书，正文=两段交稿、纪要来自写手回执'
+  )
 
   // ── ① 误触「bba」→ 模型回问句 → 不追问 ──
   let from = seen.length
@@ -353,6 +361,48 @@ try {
   const EDITED_2 = EDITED_1.replace('头也不抬', '连头都没抬')
   ok((await invoke('chapter:get', ch1.id)).content === EDITED_2, '作者用祈使词点名：改稿放行')
 
+  // ── ⑦ 改稿留底：列出旧版、恢复到旧版（逐字相等）、恢复前现状也留底 ──
+  let versions = await invoke('chapter:listVersions', ch1.id)
+  ok(
+    versions.length === 2 && versions[0]?.content === EDITED_1 && versions[1]?.content === DRAFT,
+    `改稿后能列出旧版，新的在前（${versions.length} 版）`
+  )
+  ok(
+    versions.every(
+      (v) =>
+        v.title === '潮汐灯塔' &&
+        v.chapterId === ch1.id &&
+        v.wordCount > 0 &&
+        v.reason.includes('聊天改稿') &&
+        v.reason.includes('任务 ')
+    ),
+    `留底带章题 / 字数 / 原因（${versions.map((v) => v.reason).join('；')}）`
+  )
+  ok(
+    versions.every((v) => typeof v.summary === 'string' && v.summary.length > 0),
+    `留底带当时的纪要（${versions.map((v) => JSON.stringify(v.summary)).join('；')}｜现章纪要 ${JSON.stringify((await invoke('chapter:get', ch1.id)).summary)}）`
+  )
+  const restored = await invoke('chapter:restoreVersion', versions[1].id)
+  ok(
+    restored?.content === DRAFT &&
+      restored.title === '潮汐灯塔' &&
+      restored.summary === versions[1].summary,
+    `恢复到旧版：正文 / 章题 / 纪要逐字等于旧版（${restored?.content === DRAFT} ${restored?.title} ${restored?.summary === versions[1].summary}）`
+  )
+  versions = await invoke('chapter:listVersions', ch1.id)
+  ok(
+    versions.length === 3 &&
+      versions[0]?.content === EDITED_2 &&
+      versions[0]?.reason.startsWith('恢复前留底'),
+    '恢复前现状也留底，可再恢复回去'
+  )
+  const undone = await invoke('chapter:restoreVersion', versions[0].id)
+  ok(undone?.content === EDITED_2, '再恢复一次：回到恢复前')
+  ok(
+    (await invoke('chapter:get', ch1.id)).content === EDITED_2,
+    '留底与恢复不经聊天流：正文只在章里'
+  )
+
   // ── ⑦ 真承诺被追问一次后，模型回「没有承诺 / 上一条是问句」→ 不追第二次 ──
   from = seen.length
   push(
@@ -453,13 +503,110 @@ B. 只清这xxx`
   )
 
   await settleBackground(() => stub.archiveCalls + stub.summaryCalls)
+  await stopChild(server)
+  llm.close()
+  serverStopped = true
+
+  // ── ⑨ 直调 dist 模块（另一个临时库）：v5 库升到 v6、留底上限 ──
+  dbDir = mkdtempSync(join(tmpdir(), 'nm-robust-smoke-db-'))
+  writeFileSync(join(dbDir, 'settings.json'), JSON.stringify({ server: { port: PORT } }))
+  process.env.NM_DATA_DIR = dbDir
+  dbMod = await import(new URL('../dist/main/db.js', import.meta.url))
+  const store = await import(new URL('../dist/main/store.js', import.meta.url))
+  dbMod.getDb()
+  dbMod.closeDb()
+  const raw = new DatabaseSync(join(dbDir, 'novel.db'))
+  // 退回 v5 的 chapter_versions（只有正文、没有章题与纪要），灌入一行旧留底
+  raw.exec('ALTER TABLE chapter_versions DROP COLUMN title')
+  raw.exec('ALTER TABLE chapter_versions DROP COLUMN summary')
+  raw.exec('PRAGMA user_version = 5')
+  const now = Date.now()
+  raw
+    .prepare(
+      'INSERT INTO books (id, title, active_line_id, draft, created_at, updated_at) VALUES (?, ?, ?, 0, ?, ?)'
+    )
+    .run('book-v5', 'v5 老书', 'line-v5', now, now)
+  raw
+    .prepare('INSERT INTO lines (id, book_id, name, created_at) VALUES (?, ?, ?, ?)')
+    .run('line-v5', 'book-v5', '主线', now)
+  raw
+    .prepare(
+      'INSERT INTO chapters (id, line_id, parent_chapter_id, order_no, title, content, word_count, summary, meta, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?, 4, ?, ?, ?, ?)'
+    )
+    .run('ch-v5', 'line-v5', '', '旧章', '旧正文。', '旧纪要。', '{}', now, now)
+  raw
+    .prepare(
+      "INSERT INTO chapter_versions (id, chapter_id, content, reason, word_count, created_at) VALUES ('v-old', 'ch-v5', '旧正文。', '旧版原因', 4, 1)"
+    )
+    .run()
+  raw.close()
+  const snapshots = () =>
+    readdirSync(dbDir).filter((f) => f.startsWith('backup-pre-migrate-')).length
+  const snapBefore = snapshots()
+  const db = dbMod.getDb()
+  const cols = db
+    .prepare('PRAGMA table_info(chapter_versions)')
+    .all()
+    .map((c) => c.name)
+  ok(
+    db.prepare('PRAGMA user_version').get().user_version === 6 &&
+      ['title', 'summary'].every((c) => cols.includes(c)),
+    'v5 → v6：版本号 6，chapter_versions 补 title / summary'
+  )
+  const oldRow = db.prepare('SELECT * FROM chapter_versions WHERE id = ?').get('v-old')
+  ok(
+    oldRow?.content === '旧正文。' &&
+      oldRow?.reason === '旧版原因' &&
+      oldRow?.word_count === 4 &&
+      oldRow?.title === '' &&
+      oldRow?.summary === '',
+    'v5 时的留底一行不少，新列补空'
+  )
+  ok(snapshots() === snapBefore + 1, '升级前留了快照')
+  ok(db.prepare('SELECT count(*) AS n FROM chapter_versions').get().n === 1, '升级不凭空多出留底')
+
+  // 留底上限 30、同文替换不留底、恢复更早的留底时章题纪要保持现值
+  const chV5 = 'ch-v5'
+  for (let i = 0; i < 35; i++) store.replaceChapterContent(chV5, `第 ${i} 版正文。`, '测试')
+  const vs = store.listChapterVersions(chV5)
+  ok(
+    vs.length === 30 &&
+      vs[0]?.content === '第 33 版正文。' &&
+      vs.at(-1)?.content === '第 4 版正文。',
+    `每章只留最近 30 版，新的在前（${vs.length} 版，最新「${vs[0]?.content}」最旧「${vs.at(-1)?.content}」）`
+  )
+  store.replaceChapterContent(chV5, '第 34 版正文。', '同文')
+  ok(store.listChapterVersions(chV5).length === 30, '同文替换不留底')
+  const back = store.restoreChapterVersion(vs[0].id)
+  ok(
+    back?.content === '第 33 版正文。' && back.title === '旧章' && back.summary === '旧纪要。',
+    '恢复留底：正文 / 章题 / 纪要一并回到旧版'
+  )
+  // v5 时代的留底（章题 / 纪要两列为空）：上面的 35 版替换早把它挤出了 30 版窗口，再补一行这样的老留底
+  db.prepare(
+    "INSERT INTO chapter_versions (id, chapter_id, content, reason, word_count, title, summary, created_at) VALUES ('v-old2', ?, '更早的正文。', '旧版原因', 5, '', '', 2)"
+  ).run(chV5)
+  const legacy = store.restoreChapterVersion('v-old2')
+  ok(
+    legacy?.content === '更早的正文。' && legacy.title === '旧章' && legacy.summary === '旧纪要。',
+    '恢复 v5 时代的留底（没有章题纪要）：这两项保持现值'
+  )
+  ok(
+    store.listChapterVersions(chV5)[0]?.reason.startsWith('恢复前留底'),
+    '恢复前现状留底并写明原因'
+  )
 } catch (err) {
   failed++
   console.error(`  ✗ 冒烟中断：${err?.stack ?? err}`)
 } finally {
-  await stopChild(server)
-  llm.close()
+  if (!serverStopped) {
+    await stopChild(server)
+    llm.close()
+  }
+  // 本进程直调 dist 模块开着的 sqlite 句柄先关掉，目录才删得掉
+  dbMod?.closeDb()
   await removeTempDir(dataDir)
+  if (dbDir) await removeTempDir(dbDir)
 }
 
 console.log(`\n[智能体健壮性冒烟] ${passed} 通过 / ${failed} 失败`)
