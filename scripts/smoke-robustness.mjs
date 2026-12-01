@@ -403,7 +403,130 @@ try {
     '留底与恢复不经聊天流：正文只在章里'
   )
 
-  // ── ⑦ 真承诺被追问一次后，模型回「没有承诺 / 上一条是问句」→ 不追第二次 ──
+  // ── ⑦ 工具参数：裸换行 / 内层引号被修复；截断不再无限重发 ──
+  const NL = String.fromCharCode(10)
+  // 裸换行：字符串里的真实换行字符（不是 \n 转义）→ 转义后照常执行
+  from = seen.length
+  push(
+    'main',
+    {
+      toolCalls: [
+        {
+          name: 'save_card',
+          arguments: `{"kind":"custom","title":"灯塔暗门","readerText":"修塔的人留下的通道，直通海蚀洞。${NL}林岸用断刀撬开的。","authorText":"留底测试卡"}`
+        }
+      ]
+    },
+    call('finish', { message: '记下了。' })
+  )
+  await waitJob((await invoke('job:startChat', book.id, '记一条设定：灯塔的暗门')).id, '裸换行参数')
+  const savedCard = (await invoke('card:list', book.activeLineId)).find(
+    (c) => c.title === '灯塔暗门'
+  )
+  ok(
+    savedCard?.readerText === `修塔的人留下的通道，直通海蚀洞。${NL}林岸用断刀撬开的。`,
+    '工具参数字符串里有裸换行：转义修复后照常执行'
+  )
+  // 内层引号：正文里的 ASCII 双引号没转义 → 降级为中文引号
+  from = seen.length
+  push('main', {
+    toolCalls: [
+      { name: 'finish', arguments: '{"message":"是老周。他当时说"我这就走"，然后真的走了。"}' }
+    ]
+  })
+  job = await waitJob(
+    (await invoke('job:startChat', book.id, '第 1 章开头那个人是谁？')).id,
+    '内层引号参数'
+  )
+  ok(
+    job.payload.answer === '是老周。他当时说“我这就走”，然后真的走了。' &&
+      mainReqs(from).length === 1,
+    '工具参数字符串里有内层双引号：降级修复后照常收尾'
+  )
+  // finish 被截断：取已完整的 message 前缀当最终回答，结束任务不再追问
+  from = seen.length
+  push('main', {
+    toolCalls: [
+      {
+        name: 'finish',
+        arguments: '{"message":"这一章我看过了：开头节奏偏慢，中段对话偏多，结尾收得急。建议'
+      }
+    ],
+    finish: 'length'
+  })
+  job = await waitJob(
+    (await invoke('job:startChat', book.id, '第 1 章你觉得怎么样')).id,
+    'finish 被截断'
+  )
+  ok(
+    job.payload.answer ===
+      '这一章我看过了：开头节奏偏慢，中段对话偏多，结尾收得急。建议（回复被截断）' &&
+      mainReqs(from).length === 1,
+    `finish 被截断：取已完整的白话前缀当最终回答并结束（${job.payload.answer}）`
+  )
+  const saidTruncated = (await invoke('message:list', book.id)).some(
+    (m) => m.meta?.jobId === job.id && m.content === job.payload.answer
+  )
+  ok(saidTruncated, '截断的收尾白话落进聊天时间轴')
+  // 同一工具连续两次被截断：第一次提示精简 / 拆分并翻倍输出预算，第二次要求拆分、不再原样重发；两次都没执行
+  from = seen.length
+  push(
+    'main',
+    {
+      toolCalls: [
+        { name: 'revise_chapter', arguments: `{"chapterId":"${ch1.id}","instruction":"把开头` }
+      ],
+      finish: 'length'
+    },
+    {
+      toolCalls: [
+        { name: 'revise_chapter', arguments: `{"chapterId":"${ch1.id}","instruction":"把开头` }
+      ],
+      finish: 'length'
+    },
+    call('finish', { message: '参数太长发不出去，我拆开再改。' })
+  )
+  job = await waitJob(
+    (await invoke('job:startChat', book.id, '把第 1 章开头改得口语一点')).id,
+    '工具参数连续截断'
+  )
+  results = toolResults(mainReqs(from).slice(-1))
+  reqs = mainReqs(from)
+  ok(
+    results[0]?.includes('输出被截断（思考过长）') && results[1]?.includes('不要再原样重发'),
+    `工具参数被截断：先提示精简思考 / 拆分，连续两次后要求拆分、不再原样重发（${results.join(' | ').slice(0, 300)}）`
+  )
+  ok(
+    reqs[1]?.maxTokens === 32768 && reqs[0]?.maxTokens === 16384,
+    `截断后下一轮输出预算翻倍（${reqs[0]?.maxTokens} → ${reqs[1]?.maxTokens}）`
+  )
+  ok((await invoke('chapter:get', ch1.id)).content === EDITED_2, '被截断的改稿参数不执行，正文不动')
+  // 调查员的 finish 同理：回执被截断时取已完整的结论前缀带回，不让调查员重发
+  from = seen.length
+  push(
+    'main',
+    call('spawn_subagent', { task: '查第 1 章开头写了什么' }),
+    {
+      toolCalls: [
+        { name: 'finish', arguments: '{"message":"第 1 章开头：林岸踩着礁石往灯塔走，守塔人老周' }
+      ],
+      finish: 'length'
+    },
+    call('finish', { message: '查完了。' })
+  )
+  await waitJob(
+    (await invoke('job:startChat', book.id, '第 1 章开头写了什么')).id,
+    '调查员回执被截断'
+  )
+  const researchReqs = seen.slice(from).filter((s) => s.system.startsWith('你是只读调查员'))
+  const spawnResult = toolResults(mainReqs(from).slice(-1)).find((t) => t.includes('第 1 章开头'))
+  ok(
+    researchReqs.length === 1 &&
+      (spawnResult ?? '').includes('林岸踩着礁石往灯塔走，守塔人老周（回复被截断）'),
+    `调查员的 finish 被截断：带回已完整的结论前缀并注明（${spawnResult}）`
+  )
+
+  // ── ⑧ 真承诺被追问一次后，模型回「没有承诺 / 上一条是问句」→ 不追第二次 ──
   from = seen.length
   push(
     'main',

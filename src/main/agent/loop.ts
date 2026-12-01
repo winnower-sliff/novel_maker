@@ -19,6 +19,7 @@ import {
 import { applyRevisePlan, genRevisePlan, type ReviseApplied } from '../director/steps.js'
 import { noteRevisedChapter } from '../director/storyRecap.js'
 import { lintChapter, stripHtmlComments } from '../lint.js'
+import { salvageTruncatedString } from '../llmOpenai.js'
 import * as store from '../store.js'
 import {
   execTool,
@@ -819,7 +820,10 @@ ${rows}
     messages[historyLen + 1] = { role: 'user', content: `${task}${taskNote}` }
   }
 
-  let truncNudges = 0 // 思考耗尽输出预算的补救次数（实锤：deepseek thinking 吃满 8192 token，正文/工具全空静默退出）
+  let truncNudges = 0 // 截断补救次数（思考占满导致空响应、工具参数被截断都计入）：之后各轮输出预算翻倍
+  let emptyNudges = 0 // 其中「思考占满、正文全空」推提示的次数（实锤：deepseek thinking 吃满 8192 token，正文/工具全空静默退出）
+  /** 同一工具连续被截断的次数（解析成功即清零）：连续 2 次就不再让它原样重发，要求拆分 */
+  const truncatedStreak = new Map<string, number>()
   let promiseNudges = 0 // 「光说不练」补救次数（实锤：白话承诺「这就改」但本轮无 tool_use，纯文本路径直接结束任务）
   /** 回灌 assistant 历史：思考模式开着时把这一轮的思考链一并带上（DeepSeek 带工具续轮的硬性要求）；思考关闭不带 */
   const assistantMessage = (content: ChatMessage['content'], thinking?: string): ChatMessage =>
@@ -874,11 +878,12 @@ ${rows}
       messages.push(assistantMessage(blocks, res.thinking))
     }
     if (!res.toolUses.length) {
-      if (!res.text.trim() && res.stopReason === 'max_tokens' && truncNudges < 2) {
+      if (!res.text.trim() && res.stopReason === 'max_tokens' && emptyNudges < 2) {
         // 输出预算被思考耗尽（finish=length、无正文无工具）：不静默退出，推提示让模型直接作答
+        emptyNudges++
         truncNudges++
         console.warn(
-          `[agent] jobId=${jobId} 第 ${turn + 1} 轮输出被截断（思考占满 max_tokens），第 ${truncNudges} 次补救`
+          `[agent] jobId=${jobId} 第 ${turn + 1} 轮输出被截断（思考占满 max_tokens），第 ${emptyNudges} 次补救`
         )
         messages.push({
           role: 'user',
@@ -888,7 +893,7 @@ ${rows}
         continue
       }
       if (!res.text.trim() && res.stopReason === 'max_tokens') {
-        console.warn(`[agent] jobId=${jobId} 截断补救 ${truncNudges} 次后仍空响应，放弃`)
+        console.warn(`[agent] jobId=${jobId} 截断补救 ${emptyNudges} 次后仍空响应，放弃`)
         return {
           text: '（这轮回复被截断了：模型的思考占满输出上限，重试两次仍未产出。请把指令拆小一点再发，或稍后再试。）',
           turns: turn + 1,
@@ -933,12 +938,41 @@ ${rows}
       throwIfAborted() // 已取消：本轮剩余工具不再执行
       let result: ToolResult
       if (tu.inputError || typeof tu.input !== 'object' || tu.input === null) {
-        result = {
-          ok: false,
-          summary: `${tu.name} 参数无效`,
-          data: `参数 JSON ${tu.inputError === 'truncated' ? '被截断' : '解析失败'}，请重发完整参数`
+        // finish 被截断：把已完整的收尾白话前缀取出来当最终回答，不再让模型花 80 秒重发（调查员的 finish 同理）
+        const salvaged =
+          tu.name === 'finish' && tu.inputError === 'truncated'
+            ? salvageTruncatedString(tu.rawInput ?? '', 'message').trim()
+            : ''
+        if (salvaged) {
+          lastFinishMessage = `${salvaged}（回复被截断）`
+          console.warn(
+            `[agent] jobId=${jobId} 第 ${turn + 1} 轮 finish 被截断，取已完整的 ${salvaged.length} 字当最终回答`
+          )
+          result = { ok: true, summary: '收工（回复被截断）', data: '已收尾' }
+        } else if (tu.inputError === 'truncated') {
+          truncNudges++ // 下一轮输出预算翻倍
+          const streak = (truncatedStreak.get(tu.name) ?? 0) + 1
+          truncatedStreak.set(tu.name, streak)
+          console.warn(
+            `[agent] jobId=${jobId} 第 ${turn + 1} 轮工具 ${tu.name} 参数被截断（连续 ${streak} 次）`
+          )
+          result = {
+            ok: false,
+            summary: `${tu.name} 参数被截断`,
+            data:
+              streak >= 2
+                ? `输出又被截断：「${tu.name}」已连续 ${streak} 次因为太长被截断，不要再原样重发。把这次要做的事拆成多次调用（例如 edits 分批、每批改几处；长文本分段给），或把参数精简到能一次输出完。`
+                : '输出被截断（思考过长）：精简思考、直接输出工具调用；参数太长就拆成多次调用。'
+          }
+        } else {
+          result = {
+            ok: false,
+            summary: `${tu.name} 参数解析失败`,
+            data: '参数 JSON 解析失败（不是合法 JSON，也不是截断），请检查格式后重发：字符串里的换行要写成 \\n，正文里的双引号要转义成 \\"，数组与对象要闭合。'
+          }
         }
       } else {
+        truncatedStreak.delete(tu.name)
         try {
           result = await runOne(tu.name, tu.input as Record<string, unknown>)
         } catch (err) {

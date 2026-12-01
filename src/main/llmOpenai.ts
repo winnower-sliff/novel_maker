@@ -245,6 +245,140 @@ function parseErrorBody(raw: string): string | null {
   return null
 }
 
+// ── 工具参数 JSON 的修复与抢救 ────────────────────────────────────────────────
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v)
+}
+
+/** 日志里的片段压成一行（控制字符会撑爆一行日志） */
+function clipLog(s: string): string {
+  return s.replace(/\s+/g, ' ')
+}
+
+/**
+ * 字符串内部的裸控制字符（换行 / 制表 / 回车）转义成合法的 JSON 转义序列。
+ * 扫描时按 JSON 语法区分「在字符串里」与「在结构里」：结构里的换行是合法空白，不动。
+ */
+function escapeRawControls(raw: string): { text: string; changed: boolean } {
+  let out = ''
+  let changed = false
+  let inStr = false
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw[i] ?? ''
+    if (inStr && c === '\\') {
+      out += raw.slice(i, i + 2)
+      i++
+      continue
+    }
+    if (c === '"') {
+      inStr = !inStr
+      out += c
+      continue
+    }
+    const code = c.charCodeAt(0)
+    if (inStr && code < 0x20) {
+      out +=
+        code === 10
+          ? '\\n'
+          : code === 13
+            ? '\\r'
+            : code === 9
+              ? '\\t'
+              : `\\u${code.toString(16).padStart(4, '0')}`
+      changed = true
+      continue
+    }
+    out += c
+  }
+  return { text: out, changed }
+}
+
+/**
+ * 字符串内层没转义的双引号降级为中文引号（成对交替）。
+ * 判定：引号后面第一个非空白字符是 , : } ] 或已经到头 → 这是收尾引号；否则是内层引号。
+ * 线上实锤：写手 / 导演把正文里的对白引号写成 ASCII 双引号又没转义，整段参数作废。
+ */
+function demoteInnerQuotes(raw: string): { text: string; changed: boolean } {
+  let out = ''
+  let changed = false
+  let inStr = false
+  let opening = true
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw[i] ?? ''
+    if (inStr && c === '\\') {
+      out += raw.slice(i, i + 2)
+      i++
+      continue
+    }
+    if (c === '"') {
+      if (!inStr) {
+        inStr = true
+        opening = true
+        out += c
+        continue
+      }
+      let j = i + 1
+      while (j < raw.length && /\s/.test(raw[j] ?? '')) j++
+      const next = raw[j]
+      if (next === undefined || next === ',' || next === ':' || next === '}' || next === ']') {
+        inStr = false
+        out += c
+        continue
+      }
+      out += opening ? '“' : '”'
+      opening = !opening
+      changed = true
+      continue
+    }
+    out += c
+  }
+  return { text: out, changed }
+}
+
+/**
+ * 工具参数 JSON 解析失败时的修复：先只转义裸控制字符，不行再叠加内层引号降级；每一步修完能解析就算修好。
+ * 返回解析结果与用过的修法；修不好返回 null（调用方记日志、让模型重发）。
+ */
+export function repairToolArgs(raw: string): { input: unknown; fix: string } | null {
+  const a = escapeRawControls(raw)
+  if (a.changed) {
+    try {
+      return { input: JSON.parse(a.text), fix: '转义了字符串里的裸换行 / 控制字符' }
+    } catch {
+      /* 还有别的毛病，往下叠加修法 */
+    }
+  }
+  const b = demoteInnerQuotes(a.text)
+  if (b.changed) {
+    try {
+      return {
+        input: JSON.parse(b.text),
+        fix: a.changed ? '转义裸控制字符、内层引号降级为中文引号' : '内层引号降级为中文引号'
+      }
+    } catch {
+      /* 修不好 */
+    }
+  }
+  return null
+}
+
+/**
+ * 从被截断的参数片段里抢救一个字符串字段已完整的前缀（到第一个没收尾的引号为止，截断点之前的部分）。
+ * finish 被截断时用它把已说出来的收尾白话取出来当最终回答，不让模型再花 80 秒重发一遍。
+ */
+export function salvageTruncatedString(raw: string, key: string): string {
+  const m = new RegExp(`"${key}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)`).exec(escapeRawControls(raw).text)
+  // 截断点落在 \uXXXX 转义中间：把这条残缺的转义去掉，前面的字都还完整
+  const body = m?.[1]?.replace(/\\u[0-9a-fA-F]{0,3}$/, '') ?? ''
+  if (!body) return ''
+  try {
+    return JSON.parse(`"${body}"`) as string
+  } catch {
+    return ''
+  }
+}
+
 export async function chatStreamOpenai(
   params: ChatParams,
   auth: { apiKey: string; baseUrl: string },
@@ -424,10 +558,30 @@ export async function chatStreamOpenai(
         parseFailed = true
       }
     }
-    if (parseFailed)
-      console.warn(
-        `[llm] tool ${acc.name} 参数 JSON 解析失败（${acc.json.length} 字符），已丢弃片段防污染历史`
-      )
+    let rawInput: string | undefined
+    if (parseFailed) {
+      const truncated = stopReason === 'max_tokens'
+      const repaired = truncated ? null : repairToolArgs(acc.json)
+      if (repaired && isRecord(repaired.input)) {
+        input = repaired.input
+        parseFailed = false
+        console.warn(
+          `[llm] tool ${acc.name} 参数 JSON 不合法，已修复（${repaired.fix}；${acc.json.length} 字符）`
+        )
+      } else {
+        // 修不好：记明原因（线上实锤：只记「解析失败」看不出是截断还是引号没转义，每次白耗 80–90 秒）
+        let why = ''
+        try {
+          JSON.parse(acc.json)
+        } catch (e) {
+          why = e instanceof Error ? e.message : String(e)
+        }
+        rawInput = acc.json
+        console.warn(
+          `[llm] tool ${acc.name} 参数 JSON ${truncated ? '被截断' : '解析失败'}（stopReason=${stopReason ?? ''}，${acc.json.length} 字符）：${why}｜开头：${clipLog(acc.json.slice(0, 80))}｜结尾：${clipLog(acc.json.slice(-80))}`
+        )
+      }
+    }
     toolUses.push({
       id: acc.id,
       name: acc.name,
@@ -436,7 +590,8 @@ export async function chatStreamOpenai(
         ? {
             inputError: stopReason === 'max_tokens' ? ('truncated' as const) : ('invalid' as const)
           }
-        : {})
+        : {}),
+      ...(rawInput !== undefined ? { rawInput } : {})
     })
   }
 

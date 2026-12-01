@@ -63,6 +63,8 @@ export interface ChatResult {
     input: Record<string, unknown>
     /** 参数 JSON 解析失败标记（input 已清空，调用方不得执行）：truncated=输出被长度上限截断，invalid=JSON 不完整或非法 */
     inputError?: 'truncated' | 'invalid'
+    /** 解析失败时留下的原始片段（截断的 finish 从里面抢救已完整的文本） */
+    rawInput?: string
   }>
 }
 
