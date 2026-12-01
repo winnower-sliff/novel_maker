@@ -1,0 +1,466 @@
+/**
+ * 智能体健壮性冒烟（API 级，自带按身份行路由的桩，端口 3959；服务端口 3958）。
+ * 覆盖（2026-12-01 生产日志排查后的修复，规格见 HANDOFF「智能体健壮性修复」）：
+ *   ① 「光说不练」追问不再误伤：误触「bba」后的问句、等作者拍板的报告都不追问
+ *   ② 聊天里改稿须作者本轮点名：没点名时 revise_chapter 被拒且正文不动；点名后放行；
+ *      纯选项回复（bba）上一条摆了改稿方案的报告时放行，上一条没有方案时照拒
+ * 须先 npm run build（打的是 dist）。
+ */
+import { spawn } from 'node:child_process'
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { removeTempDir, stopChild } from './temp-dir.mjs'
+
+const PORT = 3958
+const STUB_PORT = 3959
+const BASE = `http://127.0.0.1:${PORT}`
+const dataDir = mkdtempSync(join(tmpdir(), 'nm-robust-smoke-'))
+writeFileSync(
+  join(dataDir, 'settings.json'),
+  JSON.stringify({
+    server: { port: PORT },
+    provider: 'custom',
+    profiles: {
+      custom: { baseUrl: `http://127.0.0.1:${STUB_PORT}/v1`, defaultModel: 'stub-model' }
+    },
+    apiKeys: { custom: 'stub-key' }
+  })
+)
+
+// ── 素材 ─────────────────────────────────────────────────────────────────────
+
+const BRIEF =
+  '林岸天亮前回到雾津港，在潮汐灯塔下与守塔人老周碰头，想借他的船出港。盐帮的追踪者顺着退潮的滩涂摸过来，两人躲进灯塔，林岸在灯室里发现一条通往海蚀洞的暗门。基调冷硬克制，短句为主；埋「暗门」伏笔。'
+const PARAS = [
+  '退潮后的雾津港露出一圈黑滩涂，林岸踩着礁石往灯塔走，靴子里灌满海水。守塔人老周蹲在塔门口补渔网，头也不抬：「船在后头的水湾，涨潮前能走。」',
+  '滩涂上有光闪了一下，是刀背反射的月光。老周收起渔网，吹灭了手里的油灯：「盐帮的人来得真快，跟我进塔。」',
+  '两人顺着铁梯爬进灯室，林岸用断刀撬开灯座下松动的铁板，露出一道向下的石阶。老周说：「暗门，直通海蚀洞。走。」'
+]
+const DRAFT = PARAS.join('\n\n')
+const RECEIPT_SUMMARY = '林岸在灯塔与老周碰头，躲过盐帮追踪，从灯室暗门下到海蚀洞。'
+
+/** 身份行定义在 src/main/agent/writer.ts、src/main/director/*.ts，改了要同步这里 */
+const WRITER_MARK = '你是写作子智能体'
+const ARCHIVE_MARK = '你是全书档案维护员'
+const SIDE = [
+  [
+    '你是前情梗概维护员',
+    JSON.stringify({
+      plot: '林岸借灯塔暗门出港。',
+      relations: '林岸与老周互相利用。',
+      timePlace: '退潮夜。'
+    })
+  ],
+  ['你是章纪要维护员', JSON.stringify({ summary: '【改稿后】林岸与老周从暗门脱身。' })],
+  [ARCHIVE_MARK, JSON.stringify({ events: [] })],
+  ['你是人物所知记录员', JSON.stringify({ learned: [] })],
+  ['你是章纪要校对员', JSON.stringify({ fixes: [] })],
+  ['你是设定巩固员', JSON.stringify({ inconsistencies: [], newCards: [] })],
+  [
+    '你是前情梗概重建员',
+    JSON.stringify({
+      plot: '林岸借灯塔暗门出港。',
+      relations: '林岸与老周互相利用。',
+      timePlace: '退潮夜。'
+    })
+  ],
+  ['你是文风画像师', JSON.stringify({ points: [] })],
+  ['你是文风审读员', JSON.stringify({ level: 'good', overall: '', findings: [], suggestions: [] })],
+  ['你是会话纪要助手', JSON.stringify({ digest: '无' })]
+]
+
+// ── 桩：按 system 身份行路由 ──────────────────────────────────────────────────
+
+const queues = { main: [], writer: [] }
+const seen = []
+const stub = { archiveCalls: 0, summaryCalls: 0 }
+const call = (name, args) => ({ toolCalls: [{ name, arguments: args ?? {} }] })
+const push = (lane, ...items) => queues[lane].push(...items)
+
+const llm = createServer((req, res) => {
+  if (req.method === 'GET') {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ data: [{ id: 'stub-model' }] }))
+    return
+  }
+  let body = ''
+  req.on('data', (c) => (body += c))
+  req.on('end', () => {
+    const parsed = JSON.parse(body)
+    const system = parsed.messages?.find((m) => m.role === 'system')?.content ?? ''
+    seen.push({ system, messages: parsed.messages, maxTokens: parsed.max_tokens })
+    let item = '{}'
+    const side = SIDE.find(([mark]) => system.includes(mark))
+    if (side) {
+      item = side[1]
+      if (system.includes(ARCHIVE_MARK)) stub.archiveCalls += 1
+      if (system.includes('你是章纪要维护员')) stub.summaryCalls += 1
+    } else if (system.includes(WRITER_MARK)) {
+      item = queues.writer.length ? queues.writer.shift() : '{}'
+    } else {
+      item = queues.main.length ? queues.main.shift() : '{}'
+    }
+    const toolCalls = item.toolCalls ?? item.calls
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' })
+    const send = (delta, finish) =>
+      res.write(
+        `data: ${JSON.stringify({
+          model: 'stub-model',
+          choices: [{ delta, ...(finish ? { finish_reason: finish } : {}) }],
+          ...(finish ? { usage: { prompt_tokens: 100, completion_tokens: 300 } } : {})
+        })}\n\n`
+      )
+    if (toolCalls) {
+      const fn = toolCalls.map((t, i) => ({
+        index: i,
+        id: `call_${seen.length}_${i}`,
+        type: 'function',
+        function: {
+          name: t.name,
+          arguments:
+            typeof t.arguments === 'string' ? t.arguments : JSON.stringify(t.arguments ?? {})
+        }
+      }))
+      send({ role: 'assistant', tool_calls: fn })
+      send({}, item.finish ?? 'tool_calls')
+    } else {
+      const text = item.text ?? item
+      for (let i = 0; i < text.length; i += 40) send({ content: text.slice(i, i + 40) })
+      send({}, item.finish ?? 'stop')
+    }
+    res.write('data: [DONE]\n\n')
+    res.end()
+  })
+})
+
+// ── 断言与工具 ────────────────────────────────────────────────────────────────
+
+let failed = 0
+let passed = 0
+const ok = (cond, label) => {
+  if (cond) passed++
+  else failed++
+  console.log(`  ${cond ? '✓' : '✗'} ${label}`)
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+async function invoke(channel, ...args) {
+  const res = await fetch(`${BASE}/api/invoke/${channel}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ args })
+  })
+  const body = await res.json()
+  if (!res.ok) throw new Error(`${channel} -> ${res.status}: ${body.error ?? JSON.stringify(body)}`)
+  return body.result
+}
+
+async function waitJob(jobId, label, timeoutMs = 60_000) {
+  const t0 = Date.now()
+  for (;;) {
+    const job = await invoke('job:get', jobId)
+    if (job && ['done', 'failed', 'cancelled'].includes(job.state)) {
+      if (job.state !== 'done') throw new Error(`${label} 失败: ${job.state} ${job.error ?? ''}`)
+      return job
+    }
+    if (Date.now() - t0 > timeoutMs) throw new Error(`${label} 超时`)
+    await sleep(200)
+  }
+}
+
+const isWriter = (s) => s.system.startsWith(WRITER_MARK)
+const isSide = (s) => SIDE.some(([mark]) => s.system.includes(mark))
+const mainReqs = (from = 0) => seen.slice(from).filter((s) => !isWriter(s) && !isSide(s))
+const toolResults = (reqs) =>
+  reqs.flatMap((r) =>
+    (r.messages ?? []).filter((m) => m.role === 'tool').map((m) => String(m.content))
+  )
+const NUDGE_MARK = '（系统提示：你刚才口头承诺'
+
+const server = spawn(process.execPath, ['dist/main/index.js'], {
+  env: { ...process.env, NM_DATA_DIR: dataDir },
+  stdio: 'inherit'
+})
+llm.listen(STUB_PORT, '127.0.0.1')
+
+/** 等后台的档案抽取 / 纪要重写停下来（连续 1 秒没有新调用） */
+async function settleBackground(getCount) {
+  let last = -1
+  for (let i = 0; i < 60; i++) {
+    const now = getCount()
+    if (now === last) {
+      await sleep(1000)
+      if (getCount() === now) return
+    }
+    last = now
+    await sleep(300)
+  }
+}
+
+try {
+  for (let i = 0; ; i++) {
+    try {
+      if ((await fetch(`${BASE}/api/health`)).ok) break
+    } catch {
+      /* 还没起来 */
+    }
+    if (i >= 60) throw new Error('服务 30s 未就绪')
+    await sleep(500)
+  }
+  ok(true, '服务就绪 /api/health')
+
+  const book = await invoke('book:create', { title: '健壮性冒烟之书', targetWords: 800 })
+  await invoke('book:update', book.id, { redlines: ['林岸不能死'], styleName: '冷硬短句' })
+  await invoke('character:save', { lineId: book.activeLineId, name: '老周', role: '守塔人' })
+  await invoke('character:save', { lineId: book.activeLineId, name: '林岸', role: '主角' })
+
+  // 先写一章（走写手队列：两段交稿 → 回执），后面的聊天改稿都拿它练
+  push(
+    'main',
+    call('write_chapter_draft', { brief: BRIEF, title: '潮汐灯塔' }),
+    call('commit_chapter'),
+    call('finish', { message: '第 1 章已入书。' })
+  )
+  push(
+    'writer',
+    call('submit_draft', { text: PARAS.slice(0, 2).join('\n\n') }),
+    call('submit_draft', { text: PARAS[2], done: true }),
+    call('finish', { summary: RECEIPT_SUMMARY })
+  )
+  await waitJob((await invoke('job:startWrite', book.id)).id, '写第 1 章')
+  const ch1 = (await invoke('book:get', book.id)).chapters[0]
+  ok((await invoke('chapter:get', ch1.id)).content === DRAFT, '第 1 章入书，正文=两段交稿')
+
+  // ── ① 误触「bba」→ 模型回问句 → 不追问 ──
+  let from = seen.length
+  push('main', { text: '你发来的「bba」我没看懂。你是想让我现在就改第 1 章吗？' })
+  let job = await waitJob((await invoke('job:startChat', book.id, 'bba')).id, '误触 bba')
+  let reqs = mainReqs(from)
+  ok(
+    reqs.length === 1 && !JSON.stringify(reqs).includes(NUDGE_MARK),
+    `误触后的问句不被追问（主循环 ${reqs.length} 次调用，应为 1）`
+  )
+  ok(
+    job.payload.answer === '你发来的「bba」我没看懂。你是想让我现在就改第 1 章吗？',
+    '问句回复原样收尾'
+  )
+
+  // ── ② 等作者拍板的报告 → 不追问 ──
+  const REPORT =
+    '复查报告：\nA. 清掉第 1 章全部第三人称代词\nB. 只清「这xxx / 那xxx」，少量代词保留\n请你决定选哪种，我再动手。'
+  from = seen.length
+  push('main', { text: REPORT })
+  job = await waitJob(
+    (await invoke('job:startChat', book.id, '复查一下第 1 章的代词')).id,
+    '复查报告'
+  )
+  reqs = mainReqs(from)
+  ok(
+    reqs.length === 1 && !JSON.stringify(reqs).includes(NUDGE_MARK),
+    `报告类回复不触发追问（主循环 ${reqs.length} 次调用，应为 1）`
+  )
+  ok((await invoke('chapter:get', ch1.id)).content === DRAFT, '出报告后正文一字不动')
+
+  // ── ④ 纯选项「bba」回复上一条摆了改稿方案的报告 → 放行 ──
+  from = seen.length
+  push(
+    'main',
+    call('revise_chapter', {
+      chapterId: ch1.id,
+      instruction: '按方案 A',
+      edits: [{ find: '靴子里灌满海水', replace: '靴子里灌满了海水' }]
+    }),
+    call('finish', { message: '已按方案 A 改好。' })
+  )
+  job = await waitJob((await invoke('job:startChat', book.id, 'bba')).id, 'bba 选方案')
+  const EDITED_1 = DRAFT.replace('靴子里灌满海水', '靴子里灌满了海水')
+  ok(
+    (await invoke('chapter:get', ch1.id)).content === EDITED_1,
+    '纯选项回复改稿方案：点名成立，改稿放行'
+  )
+
+  // ── ③ 作者没点名 → revise_chapter 被拒 ──
+  from = seen.length
+  push(
+    'main',
+    call('read_chapter', { chapterId: ch1.id }),
+    call('revise_chapter', {
+      chapterId: ch1.id,
+      instruction: '顺手把开头改顺一点',
+      edits: [{ find: '靴子里灌满海水', replace: '靴子里灌满了海水' }]
+    }),
+    call('finish', { message: '我先不动稿。' })
+  )
+  job = await waitJob(
+    (await invoke('job:startChat', book.id, '第 1 章写得怎么样？')).id,
+    '没点名的改稿'
+  )
+  let results = toolResults(mainReqs(from))
+  ok(
+    results.some((t) => t.includes('失败：作者本轮没有要求改稿')) &&
+      !results.some((t) => t.includes('局部修改')),
+    '作者本轮没要求改稿：revise_chapter 被拒，模型看到「作者本轮没有要求改稿」'
+  )
+  ok((await invoke('chapter:get', ch1.id)).content === EDITED_1, '被拒的改稿正文不动')
+  const refusedCard = (await invoke('message:list', book.id)).find(
+    (m) => m.meta?.kind === 'tool' && m.meta.jobId === job.id && m.meta.tool === 'revise_chapter'
+  )
+  ok(
+    refusedCard?.meta?.ok === false &&
+      String(refusedCard?.content).includes('作者本轮没有要求改稿'),
+    '作者看到一张「没改」的工具卡'
+  )
+
+  // ── ⑤ 上一条没有改稿方案时，纯选项照拒 ──
+  from = seen.length
+  push('main', { text: '要开第 2 章就说一声，我打算让盐帮追到海蚀洞。' })
+  await waitJob((await invoke('job:startChat', book.id, '继续')).id, '过渡对话')
+  from = seen.length
+  push(
+    'main',
+    call('revise_chapter', {
+      chapterId: ch1.id,
+      instruction: '顺手再改',
+      edits: [{ find: '头也不抬', replace: '连头都没抬' }]
+    }),
+    call('finish', { message: '改了。' })
+  )
+  await waitJob((await invoke('job:startChat', book.id, '1')).id, '纯选项无方案')
+  results = toolResults(mainReqs(from))
+  ok(
+    results.some((t) => t.includes('失败：作者本轮没有要求改稿')) &&
+      (await invoke('chapter:get', ch1.id)).content === EDITED_1,
+    `上一条没有改稿方案：纯选项不算点名，改稿照拒（${results.join(' | ').slice(0, 200)}）`
+  )
+
+  // ── ⑥ 作者点名（祈使词）→ 放行 ──
+  from = seen.length
+  push(
+    'main',
+    call('revise_chapter', {
+      chapterId: ch1.id,
+      instruction: '开头改口语一点',
+      edits: [{ find: '头也不抬', replace: '连头都没抬' }]
+    }),
+    call('finish', { message: '改好了。' })
+  )
+  await waitJob(
+    (await invoke('job:startChat', book.id, '把第 1 章开头改得口语一点')).id,
+    '点名改稿'
+  )
+  const EDITED_2 = EDITED_1.replace('头也不抬', '连头都没抬')
+  ok((await invoke('chapter:get', ch1.id)).content === EDITED_2, '作者用祈使词点名：改稿放行')
+
+  // ── ⑦ 真承诺被追问一次后，模型回「没有承诺 / 上一条是问句」→ 不追第二次 ──
+  from = seen.length
+  push(
+    'main',
+    { text: '明白了，我这就改第 1 章的开头。' },
+    { text: '我没有承诺要执行任何操作，上一条其实是问句：你想让我改开头吗？' }
+  )
+  job = await waitJob((await invoke('job:startChat', book.id, '帮我看看第 1 章')).id, '抗议不再追')
+  reqs = mainReqs(from)
+  const nudges = reqs.filter((r) => JSON.stringify(r.messages).includes(NUDGE_MARK))
+  ok(
+    reqs.length === 2 && nudges.length === 1,
+    `真承诺追问一次、抗议后不再追第二次（主循环 ${reqs.length} 次，追问 ${nudges.length} 次）`
+  )
+  const nudgeText = String(
+    nudges[0]?.messages.filter((m) => m.role === 'user').at(-1)?.content ?? ''
+  )
+  ok(
+    nudges.length === 1 &&
+      nudgeText.includes(NUDGE_MARK) &&
+      nudgeText.includes('等作者确认') &&
+      !/改稿|revise_chapter/.test(nudgeText),
+    `聊天里的追问提示：让模型等作者确认，不暗示可以去改稿（${nudgeText.slice(0, 60)}…）`
+  )
+  ok(
+    job.payload.answer === '我没有承诺要执行任何操作，上一条其实是问句：你想让我改开头吗？',
+    '抗议回复原样收尾'
+  )
+  ok((await invoke('chapter:get', ch1.id)).content === EDITED_2, '抗议后正文不动')
+
+  // ── ⑧ 纯函数：线上实锤的几种回复 ──
+  const { authorAskedRevision, promiseToAct, isPromiseProtest } = await import(
+    new URL('../dist/main/agent/loop.js', import.meta.url)
+  )
+  const noNudge = [
+    '你是想让我现在就改第 3 章吗？',
+    '要不要我现在就把「这xxx」清掉？',
+    '需要我现在就动手吗',
+    `复查报告：
+A. 清掉全部代词
+B. 只清「这xxx」
+请你拍板。`,
+    '比如现在就改结尾，会更有余味。',
+    '作者说「这就改」，我理解是想让我动手。',
+    '我没有说过现在就改。'
+  ]
+  ok(
+    noNudge.every((t) => promiseToAct(t) === null),
+    `问句 / 报告 / 举例 / 引号 / 否定都不算承诺（误判：${noNudge.filter((t) => promiseToAct(t) !== null).join('；')}）`
+  )
+  ok(
+    promiseToAct('好的，我这就改第 3 章的开头。') === '这就改' &&
+      promiseToAct('马上删掉第 4 章最后一段。') === '马上删',
+    '真承诺照旧识别'
+  )
+  ok(
+    isPromiseProtest('上一条是问句，我没有承诺要执行操作。') &&
+      !isPromiseProtest('我这就改第 3 章。'),
+    '抗议识别'
+  )
+  ok(
+    authorAskedRevision('复查一下前几章的写作风格，完善一下', '') &&
+      authorAskedRevision('少量代词允许，只清「这xxx / 那xxx」', '') &&
+      authorAskedRevision('第 1 章换成老周的视角重写', ''),
+    '祈使词点名：完善 / 只清 / 换成…重写'
+  )
+  ok(
+    !authorAskedRevision('第 3 章写得怎么样？', '') &&
+      !authorAskedRevision('不用改，就这样', '') &&
+      !authorAskedRevision('写清楚一点是什么意思？', '') &&
+      !authorAskedRevision('你能换个说法解释一下这个设定吗', ''),
+    '没点名：疑问 / 否定 / 写清楚 / 换个说法'
+  )
+  ok(
+    authorAskedRevision(
+      'bba',
+      `A. 清掉代词
+B. 只清这xxx`
+    ) &&
+      authorAskedRevision(
+        '1,2,3',
+        `方案：
+1. 删掉开头
+2. 改对话`
+      ) &&
+      authorAskedRevision(
+        '就按第二种',
+        `两种改法：
+1. 删
+2. 改写`
+      ),
+    '纯选项回复改稿方案：点名成立'
+  )
+  ok(
+    !authorAskedRevision('bba', '第 7 章写完了。') &&
+      !authorAskedRevision('bba', '如果要修改第 3 章就告诉我。'),
+    '纯选项但上一条没有改稿方案：不算点名'
+  )
+
+  await settleBackground(() => stub.archiveCalls + stub.summaryCalls)
+} catch (err) {
+  failed++
+  console.error(`  ✗ 冒烟中断：${err?.stack ?? err}`)
+} finally {
+  await stopChild(server)
+  llm.close()
+  await removeTempDir(dataDir)
+}
+
+console.log(`\n[智能体健壮性冒烟] ${passed} 通过 / ${failed} 失败`)
+process.exitCode = failed ? 1 : 0

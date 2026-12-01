@@ -627,6 +627,13 @@ async function runChatJob(job: Job, signal: AbortSignal): Promise<Job | null> {
   const planBlock = waitingPlan?.payload.plan
     ? `\n\n〔本章计划（等作者过目中，作者聊的内容可能与此相关）〕\n${waitingPlan.payload.plan}`
     : ''
+  // 点名闸只认作者本轮的话：任务的 question + 本任务里作者再说的话（不含附上的计划书）
+  const authorText = [
+    question,
+    ...listMessages(job.bookId, { limit: 40 })
+      .filter((m) => m.role === 'user' && m.meta?.jobId === job.id && m.content !== question)
+      .map((m) => m.content)
+  ].join('\n')
   // 轮开始清空流式缓冲（新一轮从 0 计流，落库消息卡接管旧内容）
   const cs = chatSaver(job.id)
   const ts = thinkSaver(job.id)
@@ -636,6 +643,7 @@ async function runChatJob(job: Job, signal: AbortSignal): Promise<Job | null> {
     task: question + planBlock,
     history,
     mode: 'free',
+    authorText,
     tools: [...toolDefs(), ...interceptorDefs('free')],
     signal,
     onDelta: cs,
