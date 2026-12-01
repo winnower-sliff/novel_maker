@@ -191,10 +191,21 @@ const toolResults = (reqs) =>
   )
 const NUDGE_MARK = '（系统提示：你刚才口头承诺'
 
+// 服务输出接过来：一边照原样透传（排障时看得见），一边留一份断言「每行日志带时间戳」
+const serverOut = []
 const server = spawn(process.execPath, ['dist/main/index.js'], {
   env: { ...process.env, NM_DATA_DIR: dataDir },
-  stdio: 'inherit'
+  stdio: ['ignore', 'pipe', 'pipe']
 })
+for (const [child, to] of [
+  [server.stdout, process.stdout],
+  [server.stderr, process.stderr]
+]) {
+  child.on('data', (chunk) => {
+    serverOut.push(...String(chunk).split('\n'))
+    to.write(chunk)
+  })
+}
 llm.listen(STUB_PORT, '127.0.0.1')
 let serverStopped = false
 let dbDir = ''
@@ -846,6 +857,26 @@ B. 只清这xxx`
   await stopChild(server)
   llm.close()
   serverStopped = true
+
+  // ── ⑪ server.log 每行带时间戳（服务输出已停，整份拿出来数） ──
+  const STAMP = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} /
+  const stamped = serverOut.filter((l) => STAMP.test(l))
+  const untaggedLine = serverOut.filter(
+    (l) =>
+      /\[(?:novel-maker|db|agent|llm|archive|recap|consolidate|search|config|backup)\]/.test(l) &&
+      !STAMP.test(l)
+  )
+  ok(
+    stamped.length > 20 &&
+      untaggedLine.length === 0 &&
+      serverOut.some((l) => STAMP.test(l) && l.includes('[novel-maker] 服务已启动')),
+    `每行日志以 YYYY-MM-DD HH:mm:ss 开头（带戳 ${stamped.length} 行；漏戳 ${untaggedLine.length} 行${untaggedLine[0] ? `：${untaggedLine[0].slice(0, 60)}` : ''}）`
+  )
+  ok(
+    stamped.some((l) => / \[llm\] tool .*参数 JSON/.test(l)) &&
+      stamped.some((l) => / \[agent\] jobId=/.test(l)),
+    '截断 / 修复 / 追问的日志也都带时间戳，排障时能对上任务表的时间'
+  )
 
   // ── ⑨ 直调 dist 模块（另一个临时库）：v5 库升到 v6、留底上限 ──
   dbDir = mkdtempSync(join(tmpdir(), 'nm-robust-smoke-db-'))

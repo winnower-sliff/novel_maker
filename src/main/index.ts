@@ -4,11 +4,14 @@ import { initConfig } from './config.js'
 import { connectHost } from './connect.js'
 import { sweepLegacyAliases } from './director/archive.js'
 import { recoverJobsOnBoot, watchdogTick } from './jobs.js'
+import { stampLogLines } from './logStamp.js'
 import { startServer } from './server.js'
 import { getServerStatus } from './serverState.js'
 import { purgeDraftBooks } from './store.js'
 import { shutdown, startTray } from './tray.js'
 
+// 最先装上：之后每一行日志（含启动序列与未捕获异常）都带时间戳
+stampLogLines()
 process.title = 'novel-maker'
 
 async function main(): Promise<void> {
