@@ -1,11 +1,30 @@
 # 任务交接板
 
-## 进行中：只读模式 + 写作页重设计（2026-12-01 立项，待用户看过设计稿再动手）
+## 进行中：只读模式 + 暂停（2026-12-01 立项，2026-12-02 口径定稿）
 
-- 用户原话：「新增只读模式，开启时禁止cud。设计上要融入或者重新设计写作ai智能体页面」（CUD = 新建 / 修改 / 删除）
-- 用户已答（2026-12-01）：范围 =「我自己没有修改接口，所以只管智能体就行」（手机页面本就只读展示，只需拦住智能体的全部写操作）；开关 =「在智能体页面，学习其他agent的设计就行」（输入区的模式切换，参照 Cursor 的 Ask / Agent、Claude Code 的权限模式，按书记住）；页面 =「重新设计写作页」（先出设计稿给用户看，点头后再动手）
-- 方案要点：输入区加「写作 / 只读」模式切换（默认可写，只读为主动开启）；只读时导演只能读与答，任何写工具（save_* / patch_* / delete_* / write_chapter_draft / commit_chapter / revise_chapter / 线操作 / 派写手）服务端一律拒并落一张「已拦截（只读模式）」工具卡，data 提示模型只用文字给建议；`job:startWrite` / `startRevise` / `startAudit` 拒绝，审读允许（只出报告）；任务进行中切到只读立即生效；状态按书记住（`books` 加列，SCHEMA 6→7 增量迁移，经 `book:update` 读写）；手机端有改动 → 需要出 APK（预期 v4.11.0）；新增冒烟 `smoke-readonly.mjs`（预期 26 套）
-- 下一步：设计稿经用户确认 → 开发线 feat/readonly-mode（`worktree_create` → `git switch -c feat/readonly-mode && git reset --hard feat/v2-rebuild` → `npm ci`）→ 主进程拦截 + 冒烟 → 手机端重设计 + Playwright 截图审视 → 合并 → verify → 真实模型确认 → apk → HANDOFF 清回空闲
+- 依据（用户原话）：「新增只读模式，开启时禁止cud。设计上要融入或者重新设计写作ai智能体页面」；范围「我自己没有修改接口，所以只管智能体就行」；口径「默认「写作」、只读手动打开。按钮？什么按钮？我最多允许你加一个“只读”按钮。不要进行中切换，参考其他agent设计，只跟着用户发送，另外还要加上agent常见的暂停能力」
+- 背景：2026-12-01「复查…完善一下」事故（追问误伤 → 导演自行逐章改 6 章 268 处）之后加过「聊天改稿须点名」闸，当晚误拒正常改稿，已于 2026-12-02 撤销上线（`8e124fb`）。只读模式 = 作者显式控制导演能不能改东西
+- 开发线：分支 `feat/readonly-mode`（主会话开线，子代理实施；主会话负责验收、合并、出包）
+
+### 规格
+1. **模式**：默认「写作」；「只读」由作者手动打开，手机本地记住开关（zustand persist）；不按书存、不改表结构、不迁移
+2. **界面**：只加**一个「只读」按钮**（输入区，开关态高亮可见）；不做双段切换胶囊、不加顶栏图标、不改配色。只读时输入框占位「随便问，不会改动任何内容」。**快捷入口（写下一章 / 审读 / 全书审计）不做任何处理**——作者原话「不需要这些快捷入口，全都委托给ai了」：不为它们加隐藏 / 切换逻辑，现有按钮这次原样保留（是否删除另行决定）
+3. **模式随消息**：`job:startChat [bookId, text, readOnly?]` 等由消息发起的入口带 `readOnly`；已入队 / 在跑的任务按它开始时的模式跑完，运行中不响应开关变化
+4. **只读任务的拦截（服务端强制）**：导演的全部写工具（`save_*` / `patch_*` / `delete_*` / 线操作 / `write_chapter_draft` / `commit_chapter` / `revise_chapter`）与意图工具（`propose_chapter` / `request_review` / `request_audit`）一律 `ok:false`，落一张「已拦截（只读模式）」工具卡，data 写「只读模式：不能改动任何内容。用文字给建议或示例，请作者切回「写作」后再发」；调查员本就只读，写手不会被派出；子智能体清单外的写调用同样拒。写作模式行为不变
+5. **暂停 / 继续**：运行中的任务（write / revise / review / audit / chat）卡上加「暂停」（与「取消」并排）→ `job:pause [jobId]` → 导演把手头这一步做完就停（不打断落库中的工具调用；在下一个安全点停——一次模型响应结束或一个工具调用结束）→ 任务 `state='paused'`（`job:update` 推送）→ 同一位置变「继续」→ `job:resume [jobId]` → 从停下处接着跑（对话历史 / 已查资料 / 当前章草稿沿用，不从头来）。看门狗对 paused 不计时；重启后 paused 保持 paused；「取消」对 paused 也可用；paused 不占队列（后面的任务可以跑），resume 重新入队排在队尾
+6. **契约**三处同步（`contract.ts` 通道 + `Api`、`handlers/` 的 `Pick<HandlerTable, …>` 与 `index.ts` 汇总、实现）；`labels.ts` 如有新工具名要补；SSE 沿用 `job:update` / `job:activity`
+7. **冒烟**：新增 `scripts/smoke-readonly.mjs`（预期 26 套）——只读聊天里写工具与意图工具被拦且正文 / 卡 / 人物不变、写作模式不受影响、切开关不影响在跑任务、暂停后任务停在安全点并能继续完成、paused 不占队列、重启后仍 paused、取消 paused 任务
+8. **手机端行为验证**：Playwright 手机视口 390×844 / 360×780（临时服务端口 ≥3990 + 本机桩）+ ollama-vision 审视截图；hooks 在所有 early return 之前；可点元素 ≥40px
+9. **文档**：`AGENTS.md`（任务状态机加 paused、只读拦截、冒烟说明）、`DECISIONS.md` 新增一节（编号接着 §16 往后排）
+
+### 铁律
+不 deploy / apk / start / dev；不碰 3910 与生产数据目录；不读密钥；不做真实模型调用（验证只用本机桩）；不 force push；不改 `providers.ts` / `config.ts` / `Settings.tsx`；作者保留最终决定权；手机端只加两个控件（只读按钮、暂停 / 继续），其余不做大改
+
+### 验证
+门禁 + `rm -rf dist && npm test`（26 套）+ 前端构建与 Tailwind 哨兵 + Playwright 行为验证与截图
+
+### 下一步
+子代理完成 → 验收 → 主 checkout `git merge --no-ff feat/readonly-mode` → `npm run verify` → 真实模型确认 → `cd mobile-app && npm ci` → `npm run apk`（feat → minor，预期 v4.11.0）→ 推送分支与 tag → 核对 → HANDOFF 清回空闲 → 汇报
 
 ## 当前状态：空闲（2026-12-01）
 
