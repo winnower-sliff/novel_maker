@@ -1416,7 +1416,7 @@ try {
   // 真实抽查：引句与正文只差标点或漏字就整条丢，一章 4 条丢 2、其中一条是核心剧情；补问得到「周衡得知：对方是周探长」（周探长就是周衡）
   const zhou = store.saveCharacter({ lineId: main, name: '周衡', role: '探长' })
   const shenWu = store.saveCharacter({ lineId: main, name: '沈雾', role: '渡口船家' })
-  store.appendCharacterAliases([{ characterId: zhou.id, alias: '周探长' }])
+  // 周衡起初没有别称：「周探长」是本章主抽取才报上来的，自指判定要把它算上才拦得住同一条回答里的自指「得知」
   const CONTENT_J =
     '周衡把名帖递过去：「在下周探长，江州来的。」\n\n沈雾接过名帖，看了一眼，没有伸手。\n\n「探长深夜到渡口，是为了那只黑陶罐？」'
   // 模型引句在「。」处和正文重新对上：公共片段是「。」＋换行＋这句（归一化后 19 字），两头修掉后是这 16 字
@@ -1433,7 +1433,7 @@ try {
   archiveQueue.push({
     events: [
       {
-        // 引句把中间的「在下周探长，江州来的。」整段漏了、还换了引号：逐字核对不过，但共享 17 字的片段
+        // 引句把中间的「在下周探长，江州来的。」整段漏了、还换了引号：逐字核对不过，但共享 19 字的片段
         type: 'event',
         characters: ['周衡', '沈雾'],
         place: '渡口',
@@ -1453,7 +1453,8 @@ try {
         desc: '沈雾把名帖烧了',
         evidence: '沈雾在船头数了三遍名帖上的字，然后把它烧了。'
       }
-    ]
+    ],
+    aliases: [{ character: '周衡', alias: '周探长' }]
   })
   const archiveBeforeJ = archiveCalls
   const knowledgeBeforeJ = knowledgeCalls
@@ -1490,7 +1491,7 @@ try {
       !round4.logs.some((l) => l.includes('退一步') && l.includes('沈雾把名帖烧了'))
   )
   ok(
-    '「得知」指向自己不记：对方是周探长（周衡的别称）记在周衡头上、fact 以本名 +「是」开头的都拦下并留痕；沈雾得知对方名叫周探长照旧记',
+    '「得知」指向自己不记：对方是周探长（周探长是本章才报上来的别称）记在周衡头上、fact 以本名 +「是」开头的都拦下并留痕；沈雾得知对方名叫周探长照旧记',
     JSON.stringify(factsOf(zhou.id, chJ.id)) === '[]' &&
       JSON.stringify(factsOf(shenWu.id, chJ.id)) === JSON.stringify(['对方名叫周探长']) &&
       round4.warnings.some(

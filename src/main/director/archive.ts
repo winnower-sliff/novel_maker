@@ -333,9 +333,6 @@ async function extract(chapter: Chapter, pos: number): Promise<Extracted> {
   const sharing = charactersSharing(chapter)
   const roster = [...new Set(sharing.map((c) => c.name))]
   const resolveName = nameResolver(sharing)
-  // 「得知」指向自己的条目不记：本名与别称都算这个人的称呼（同名人物在各线的副本并起来看）
-  const isSelf = (name: string, fact: string): boolean =>
-    sharing.some((c) => c.name === name && pointsToSelf(fact, store.callNamesOf(c)))
   const res = await callJson<ArchiveJson>({
     slot: 'utility',
     system: ARCHIVE_SYSTEM,
@@ -343,6 +340,16 @@ async function extract(chapter: Chapter, pos: number): Promise<Extracted> {
     jsonHint: ARCHIVE_JSON_HINT,
     maxTokens: 3500
   })
+  // 这一章才报上来的别称也算已知：头一回用别称呼人物的章，出场人数才数得够；
+  // 「对方是周探长」里的周探长若正是本章才报上来的别称，自指判定也得认得出它
+  const reported = parseAliases(res, chapter.content, roster, pos, resolveName)
+  const known = sharing.map((c) => ({
+    ...c,
+    aliases: [...c.aliases, ...reported.filter((a) => a.name === c.name).map((a) => a.alias)]
+  }))
+  // 「得知」指向自己的条目不记：本名与别称都算这个人的称呼（同名人物在各线的副本并起来看）
+  const isSelf = (name: string, fact: string): boolean =>
+    known.some((c) => c.name === name && pointsToSelf(fact, store.callNamesOf(c)))
   const { events: parsed, lostLearned } = parseEvents(
     res,
     chapter.content,
@@ -352,18 +359,11 @@ async function extract(chapter: Chapter, pos: number): Promise<Extracted> {
     isSelf
   )
   const events = parsed.map((e) => toEventInput(e, sharing))
-  const reported = parseAliases(res, chapter.content, roster, pos, resolveName)
   const aliases = toAliases(reported, sharing)
 
   // 已知清单必答：整章一条都没有、而本章出场的人物不少于两人，多半是漏了；有「得知」随被丢弃的事件一起丢了也一样——
-  // 都补问一次，只问「谁得知了什么」。这一章才报上来的别称也算已知：头一回用别称呼人物的章，否则出场人数会数不够
-  const present = presentRoster(
-    sharing.map((c) => ({
-      ...c,
-      aliases: [...c.aliases, ...reported.filter((a) => a.name === c.name).map((a) => a.alias)]
-    })),
-    chapter.content
-  )
+  // 都补问一次，只问「谁得知了什么」
+  const present = presentRoster(known, chapter.content)
   const noLearned = events.every((e) => !e.learned?.length)
   const emptyAll = noLearned && present.length >= 2
   // 正文有报名字 / 亮身份的字样，而已记下的「得知」里没有一条像姓名 / 身份类事实：真实模型重放同一章，一条低价值所知
