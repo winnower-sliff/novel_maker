@@ -1,10 +1,13 @@
 import type { Job } from '@shared/types'
 import { useLayoutEffect, useRef, useState } from 'react'
+import { useReadOnlyStore } from '../../lib/readonlyStore'
 import { useKeyboardInset } from '../../lib/useKeyboardInset'
 
 /**
  * 底部输入栏：恒定只发消息（startChat）——开章也靠对话（如「写下一章，倾向XX」），
  * 没有任何隐式路由，杜绝「随便聊天被误判成走向」。
+ * 「只读」是这里唯一的开关：开着时发出去的消息带 readOnly，导演只能查与说；
+ * 它只跟下一条消息走，不动已经在跑的任务。
  */
 export default function InputBar({
   active,
@@ -19,7 +22,16 @@ export default function InputBar({
   const [busy, setBusy] = useState(false)
   const taRef = useRef<HTMLTextAreaElement>(null)
   const kbInset = useKeyboardInset()
+  const readOnly = useReadOnlyStore((s) => s.readOnly)
+  const setReadOnly = useReadOnlyStore((s) => s.setReadOnly)
   const busyRunning = !!active && (active.state === 'running' || active.state === 'queued')
+  const placeholder = readOnly
+    ? busyRunning
+      ? '随便问，不会改动任何内容（会排队）'
+      : '随便问，不会改动任何内容'
+    : busyRunning
+      ? '跟导演说…（会排队）'
+      : '跟导演聊剧情、要建议；想写新章直接说…'
 
   // 输入（含输入法组合输入）后在布局阶段同步量高，不会先画出一帧旧高度。量法：先还原 auto 才测得到
   // 真实内容高度（上限约 6 行，由 max-h 兜住）；到顶后要保住 scrollTop，否则每次输入都会先跳回
@@ -62,13 +74,22 @@ export default function InputBar({
       style={kbInset ? { paddingBottom: kbInset } : undefined}
     >
       <div className="flex items-end gap-2 pb-2">
+        {/* 开着时实心高亮，一眼看得出这条消息会不会改动内容；高度与输入框、发送钮齐平 */}
+        <button
+          type="button"
+          aria-pressed={readOnly}
+          className={`h-[42px] shrink-0 rounded-2xl px-3 text-sm font-medium ${
+            readOnly ? 'bg-orange-600 text-white' : 'border border-orange-200 text-stone-500'
+          }`}
+          onClick={() => setReadOnly(!readOnly)}
+        >
+          只读
+        </button>
         <textarea
           ref={taRef}
           rows={1}
           className="min-h-[42px] max-h-[142px] min-w-0 flex-1 resize-none rounded-2xl border border-orange-100 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-orange-700"
-          placeholder={
-            busyRunning ? '跟导演说…（会排队）' : '跟导演聊剧情、要建议；想写新章直接说…'
-          }
+          placeholder={placeholder}
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {

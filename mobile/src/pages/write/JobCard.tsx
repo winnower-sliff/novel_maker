@@ -110,6 +110,20 @@ export default function JobCard({
     )
   }
   if (step === 'cancelled') return <StaticBubble text={msg0(job)} />
+  if (step === 'paused') {
+    // 卡留在时间轴上，按任务现状说话：还在暂停中就指路，后来继续了只留一句痕迹
+    return (
+      <StaticBubble
+        text={
+          job.state === 'paused'
+            ? '导演已暂停：手头这一步做完就停了。点上方胶囊里的「继续」接着做。'
+            : job.state === 'cancelled'
+              ? '（中途暂停过，后来取消了）'
+              : '（中途暂停过，后来继续了）'
+        }
+      />
+    )
+  }
   return <StaticBubble text={step} />
 }
 
