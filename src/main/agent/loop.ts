@@ -1,15 +1,11 @@
 import type { ModelSlot } from '../../shared/providers.js'
 import type {
-  AgentLoopState,
   Book,
   ChatMessage,
   ChatResult,
   ContentBlock,
   LintReport,
-  PendingTools,
-  PendingToolUse,
   SampleInfo,
-  SubagentState,
   ToolDef,
   WriterReceipt
 } from '../../shared/types.js'
@@ -46,7 +42,6 @@ import {
   isPlaceholderTitle,
   receiptData,
   receiptSummary,
-  restoreWriter,
   type WriterRun
 } from './writer.js'
 
@@ -131,13 +126,6 @@ export interface LoopOpts {
   thinking?: 'enabled' | 'disabled'
   /** 取消信号（jobs 层在作者取消/看门狗触发时 abort）：每轮与每个工具执行前检查，并透传给全部 LLM 调用 */
   signal?: AbortSignal
-  /**
-   * 暂停请求（jobs 层在作者点暂停后置位）：在安全点——一轮结束、一个工具调用结束、
-   * 子智能体的一个工具调用结束——停下并返回 paused；不打断落库中的操作
-   */
-  pauseRequested?: () => boolean
-  /** 从暂停处续跑：上次停下时保存的循环状态（见 LoopResult.paused） */
-  resume?: AgentLoopState
   /** 每轮回调（jobs 层喂看门狗：有真实进展就续命，挂死不喂→照杀） */
   onTurn?: () => void
   /** 本轮流式输出中途断线、将从头重试时回调（jobs 层借此清空已推给前端的半截内容） */
@@ -173,8 +161,6 @@ export interface LoopResult {
   turns: number
   /** 本次会话写章次数 */
   chaptersCommitted: number
-  /** 在安全点因暂停停下：续跑状态（jobs 层存进任务 payload，继续时原样喂回 resume） */
-  paused?: AgentLoopState
 }
 
 /** 拦截工具的 ToolDef（拼在普通工具后） */
@@ -651,8 +637,6 @@ export interface SubagentHost {
   say?: LoopOpts['say']
   /** 父任务只读时子循环同样只读（调查员本就只有读工具，这里是双保险） */
   readOnly?: boolean
-  /** 父任务的暂停请求：子智能体在自己的工具调用之间同样停下 */
-  pauseRequested?: () => boolean
 }
 
 /**
@@ -682,13 +666,8 @@ function subagentSay(spec: SubagentSpec, host: SubagentHost): LoopOpts['say'] {
  * - 默认对作者不可见（say 空操作）；要给作者看的由 subagentSay 落工具卡
  * - 透传父循环的取消信号与喂狗：子循环卡死，父任务的看门狗照杀
  * - 只能调自己清单里的工具：模型幻觉出清单外的写工具也拒
- * - 父任务暂停时子循环在自己的安全点停下（返回 paused）；续跑带 resume 从停下处接着跑
  */
-async function runSubagent(
-  spec: SubagentSpec,
-  host: SubagentHost,
-  resume?: AgentLoopState
-): Promise<LoopResult> {
+async function runSubagent(spec: SubagentSpec, host: SubagentHost): Promise<LoopResult> {
   const child = await runAgentLoop({
     jobId: host.jobId,
     bookId: host.bookId,
@@ -705,11 +684,8 @@ async function runSubagent(
     onTurn: host.onTurn,
     onProgress: host.onProgress,
     readOnly: host.readOnly,
-    pauseRequested: host.pauseRequested,
-    resume,
     subagent: { intercept: spec.intercept }
   })
-  if (child.paused) return child
   if (child.turns >= SUBAGENT_MAX_TURNS[spec.kind]) {
     console.warn(
       `[agent] jobId=${host.jobId} ${SUBAGENT_LABEL[spec.kind]}跑满 ${SUBAGENT_MAX_TURNS[spec.kind]} 轮`
@@ -722,15 +698,10 @@ async function runSubagent(
  * 派写作子智能体并主持进度条：动笔即报 0 字，收工（不论成败、含取消）清进度——
  * 写手交完稿后导演还要定稿、沉淀，这时进度条不能再显示「写手已写 N 字」。
  */
-async function runWriter(
-  writer: WriterRun,
-  host: SubagentHost,
-  resume?: AgentLoopState
-): Promise<LoopResult> {
-  // 续跑从已收的字数接着报，不从 0 重来
-  host.onProgress?.({ phase: writer.phase, chars: resume ? writer.session.words() : 0 })
+async function runWriter(writer: WriterRun, host: SubagentHost): Promise<LoopResult> {
+  host.onProgress?.({ phase: writer.phase, chars: 0 })
   try {
-    return await runSubagent(writer.spec, host, resume)
+    return await runSubagent(writer.spec, host)
   } finally {
     host.onProgress?.(null)
   }
@@ -775,21 +746,18 @@ export async function runAgentLoop(opts: LoopOpts): Promise<LoopResult> {
     content: string
     report: LintReport
     receipt: WriterReceipt
-  } | null = opts.resume?.lastDraft ?? null
-  let chaptersCommitted = opts.resume?.chaptersCommitted ?? 0
-  let finishText = opts.resume?.finishText ?? ''
+  } | null = null
+  let chaptersCommitted = 0
+  let finishText = ''
   let lastFinishMessage = ''
   // 子智能体只能调自己清单里的工具（runOne 里核对）
   const allowedTools = new Set(opts.tools.map((t) => t.name))
 
-  // 续跑：对话原样恢复（history + task 已在其中）；新跑才由 history + task 拼起来
-  const messages: ChatMessage[] = opts.resume
-    ? [...opts.resume.messages]
-    : [...opts.history, { role: 'user', content: task }]
-  const historyLen = opts.resume?.historyLen ?? opts.history.length
-  let taskNote = opts.resume?.taskNote ?? '' // 并入 task 消息尾部的历次〔前情工作纪要〕
+  const messages: ChatMessage[] = [...opts.history, { role: 'user', content: task }]
+  const historyLen = opts.history.length
+  let taskNote = '' // 并入 task 消息尾部的历次〔前情工作纪要〕
   const signal = opts.signal
-  // 派子智能体时的宿主：取消信号、暂停请求、喂狗、进度与工具卡出口都挂在父任务上
+  // 派子智能体时的宿主：取消信号、喂狗、进度与工具卡出口都挂在父任务上
   const subHost: SubagentHost = {
     jobId,
     bookId,
@@ -797,8 +765,7 @@ export async function runAgentLoop(opts: LoopOpts): Promise<LoopResult> {
     onTurn: opts.onTurn,
     onProgress: opts.onProgress,
     say: opts.say,
-    readOnly: opts.readOnly,
-    pauseRequested: opts.pauseRequested
+    readOnly: opts.readOnly
   }
 
   /** 取消检查：jobs 层 abort（作者取消/看门狗）后不再发起任何调用、不再执行任何工具 */
@@ -847,55 +814,23 @@ ${rows}
     messages[historyLen + 1] = { role: 'user', content: `${task}${taskNote}` }
   }
 
-  let truncNudges = opts.resume?.counters.truncNudges ?? 0 // 截断补救次数（思考占满导致空响应、工具参数被截断都计入）：之后各轮输出预算翻倍
-  let emptyNudges = opts.resume?.counters.emptyNudges ?? 0 // 其中「思考占满、正文全空」推提示的次数（实锤：deepseek thinking 吃满 8192 token，正文/工具全空静默退出）
+  let truncNudges = 0 // 截断补救次数（思考占满导致空响应、工具参数被截断都计入）：之后各轮输出预算翻倍
+  let emptyNudges = 0 // 其中「思考占满、正文全空」推提示的次数（实锤：deepseek thinking 吃满 8192 token，正文/工具全空静默退出）
   /** 同一工具连续被截断的次数（解析成功即清零）：连续 2 次就不再让它原样重发，要求拆分 */
-  const truncatedStreak = new Map<string, number>(opts.resume?.counters.truncatedStreak ?? [])
-  let promiseNudges = opts.resume?.counters.promiseNudges ?? 0 // 「光说不练」补救次数（实锤：白话承诺「这就改」但本轮无 tool_use，纯文本路径直接结束任务）
+  const truncatedStreak = new Map<string, number>()
+  let promiseNudges = 0 // 「光说不练」补救次数（实锤：白话承诺「这就改」但本轮无 tool_use，纯文本路径直接结束任务）
   /** 回灌 assistant 历史：思考模式开着时把这一轮的思考链一并带上（DeepSeek 带工具续轮的硬性要求）；思考关闭不带 */
   const assistantMessage = (content: ChatMessage['content'], thinking?: string): ChatMessage =>
     opts.thinking === 'enabled' && thinking?.trim()
       ? { role: 'assistant', content, reasoning: thinking }
       : { role: 'assistant', content }
 
-  // ── 暂停：安全点 = 一轮结束（工具结果已回灌、下一次模型调用之前）、一个工具调用结束、子智能体的一个工具调用结束 ──
-
-  /** 暂停检查：取消优先——取消之后不能再按暂停收场（终态与时间轴卡片已由 cancelJob 落好） */
-  const pauseNow = (): boolean => {
-    throwIfAborted()
-    return opts.pauseRequested?.() ?? false
-  }
-  const snapshot = (pending: PendingTools | undefined): AgentLoopState => ({
-    messages: [...messages],
-    historyLen,
-    taskNote,
-    turn,
-    counters: {
-      truncNudges,
-      emptyNudges,
-      promiseNudges,
-      truncatedStreak: [...truncatedStreak]
-    },
-    lastDraft,
-    chaptersCommitted,
-    finishText,
-    pending
-  })
-  const pausedResult = (pending: PendingTools | undefined): LoopResult => ({
-    text: finishText || '（导演没有说话）',
-    turns: turn,
-    chaptersCommitted,
-    paused: snapshot(pending)
-  })
-
   type ToolUse = ChatResult['toolUses'][number]
-  /** 一个工具调用的执行结果：正常结果，或「派出去的子智能体在自己的安全点被暂停」 */
-  type Executed = { result: ToolResult; block: ContentBlock } | { paused: SubagentState }
 
-  /** 执行一个工具调用并落卡；sub = 续跑时接上的子智能体状态（只给派子智能体的工具） */
-  async function execToolUse(tu: ToolUse, sub?: SubagentState): Promise<Executed> {
+  /** 执行一个工具调用并落卡 */
+  async function execToolUse(tu: ToolUse): Promise<{ result: ToolResult; block: ContentBlock }> {
     let result: ToolResult
-    if (!sub && (tu.inputError || typeof tu.input !== 'object' || tu.input === null)) {
+    if (tu.inputError || typeof tu.input !== 'object' || tu.input === null) {
       // finish 被截断：把已完整的收尾白话前缀取出来当最终回答，不再让模型花 80 秒重发（调查员的 finish 同理）
       const salvaged =
         tu.name === 'finish' && tu.inputError === 'truncated'
@@ -932,9 +867,7 @@ ${rows}
     } else {
       truncatedStreak.delete(tu.name)
       try {
-        const one = await runOne(tu.name, (tu.input ?? {}) as Record<string, unknown>, sub)
-        if ('paused' in one) return { paused: one.paused }
-        result = one
+        result = await runOne(tu.name, (tu.input ?? {}) as Record<string, unknown>)
       } catch (err) {
         // 额度/网络/取消是整任务层面的失败，上抛由 jobs 层定终态；其余是工具内部异常，转成失败结果让模型自救
         if (err instanceof StepError) throw err
@@ -973,60 +906,23 @@ ${rows}
   }
 
   /**
-   * 执行一批工具调用，结果追加进 results。有暂停请求就在工具调用之间停下：
-   * 把已经执行完的（results）、执行到一半的（current）、还没开始的（remaining）存成续跑状态。
-   * finish 已收工就不再停——任务已经完成，没有「下一步」可停
+   * 执行一批工具调用，结果追加进 results；返回 finish 是否已收工（整批照常执行完——
+   * 模型把 finish 和别的工具排在同一轮时，后面那些也是它交代的事，不能悄悄丢掉）
    */
-  async function runToolBatch(
-    list: ToolUse[],
-    results: ContentBlock[],
-    sub?: SubagentState
-  ): Promise<{ finished: boolean } | { pending: PendingTools }> {
+  async function runToolBatch(list: ToolUse[], results: ContentBlock[]): Promise<boolean> {
     let finished = false
-    let currentSub = sub
-    for (const [i, tu] of list.entries()) {
+    for (const tu of list) {
       throwIfAborted() // 已取消：本轮剩余工具不再执行
-      const r = await execToolUse(tu, currentSub)
-      currentSub = undefined
-      const remaining: PendingToolUse[] = list
-        .slice(i + 1)
-        .map((t) => ({ id: t.id, name: t.name, input: t.input }))
-      if ('paused' in r) {
-        return {
-          pending: {
-            results,
-            current: { id: tu.id, name: tu.name, input: tu.input, sub: r.paused },
-            remaining
-          }
-        }
-      }
+      const r = await execToolUse(tu)
       results.push(r.block)
       if (tu.name === 'finish' && r.result.ok) finished = true
-      if (!finished && remaining.length && pauseNow()) return { pending: { results, remaining } }
     }
-    return { finished }
+    return finished
   }
 
-  let turn = opts.resume?.turn ?? 0
-  if (opts.resume?.pending) {
-    // 续跑先把暂停时那批工具调用做完（结果照常回灌给模型），再进下一轮
-    opts.onTurn?.()
-    const p = opts.resume.pending
-    const results: ContentBlock[] = [...p.results]
-    const list: ToolUse[] = []
-    if (p.current) list.push({ id: p.current.id, name: p.current.name, input: p.current.input })
-    for (const t of p.remaining) list.push({ id: t.id, name: t.name, input: t.input })
-    const r = await runToolBatch(list, results, p.current?.sub)
-    if ('pending' in r) return pausedResult(r.pending)
-    messages.push({ role: 'user', content: results })
-    if (r.finished) {
-      return { text: lastFinishMessage || finishText || '完成', turns: turn, chaptersCommitted }
-    }
-  }
+  let turn = 0
 
   while (turn < maxTurns) {
-    // 轮与轮之间的安全点（含上一轮被追问后接着跑的那一轮）
-    if (pauseNow()) return pausedResult(undefined)
     opts.onTurn?.() // 每轮喂狗：有真实进展就续看门狗（挂死/死循环不喂→照杀）
     book = store.getBook(bookId) ?? book // 每轮重读（agent 可能改了配置/切了线）
     await compactIfNeeded()
@@ -1062,7 +958,7 @@ ${rows}
       opts.say(res.text.trim(), { kind: 'chat', jobId })
     }
     finishText = res.text.trim() || finishText
-    turn++ // 这次模型调用已经发生：之后的轮数日志与暂停快照都按「已跑过的轮数」算
+    turn++
 
     if (res.toolUses.length) {
       // 重建 assistant blocks（text + tool_use），供下轮回灌
@@ -1129,13 +1025,12 @@ ${rows}
       return { text: finishText || '（导演没有说话）', turns: turn, chaptersCommitted }
     }
 
-    // 执行这一轮的工具调用（工具调用之间有暂停请求就停下，已完成的与未执行的存进续跑状态）
+    // 执行这一轮的工具调用，结果回灌给模型
     const resultBlocks: ContentBlock[] = []
-    const r = await runToolBatch(res.toolUses, resultBlocks)
-    if ('pending' in r) return pausedResult(r.pending)
+    const finished = await runToolBatch(res.toolUses, resultBlocks)
     messages.push({ role: 'user', content: resultBlocks })
 
-    if (r.finished) {
+    if (finished) {
       const finishMsg = lastFinishMessage
       return {
         text: finishMsg || finishText || '完成',
@@ -1148,35 +1043,7 @@ ${rows}
   return { text: finishText || '到达最大轮数', turns: maxTurns, chaptersCommitted }
 
   // ── 单工具执行（拦截工具内联） ──────────────────────────────────────────
-  /**
-   * sub：续跑时接上的子智能体状态——只给派子智能体的工具（write_chapter_draft / revise_chapter 的 brief / spawn_subagent），
-   * 有它就不重新派卡、不重新组装提示，直接让子循环从停下处接着跑。返回 paused = 子循环又停在了安全点
-   */
-  async function runOne(
-    name: string,
-    input: Record<string, unknown>,
-    sub?: SubagentState
-  ): Promise<ToolResult | { paused: SubagentState }> {
-    /** 子循环停下：连同它的提示与（写手的）交稿状态交出去，续跑时原样接上 */
-    const pausedSub = (
-      kind: SubagentState['kind'],
-      spec: { task: string; system: string; slot: ModelSlot; maxTokens?: number },
-      child: LoopResult,
-      writer?: SubagentState['writer']
-    ): { paused: SubagentState } => {
-      if (!child.paused) throw new Error('子循环没有停下却按暂停处理')
-      return {
-        paused: {
-          kind,
-          task: spec.task,
-          system: spec.system,
-          slot: spec.slot,
-          maxTokens: spec.maxTokens,
-          loop: child.paused,
-          writer
-        }
-      }
-    }
+  async function runOne(name: string, input: Record<string, unknown>): Promise<ToolResult> {
     if (opts.subagent) {
       // 模型幻觉出清单外的工具（写类居多）：拒掉，不给子智能体越权落库的机会
       if (!allowedTools.has(name)) {
@@ -1216,43 +1083,22 @@ ${rows}
           input.targetWords > 0
             ? Math.trunc(input.targetWords)
             : b.targetWords
-        let writer: WriterRun
-        if (sub) {
-          // 续跑：不重新派卡、不重新检索范文，按保存下来的提示与已收正文接上
-          if (!sub.writer) {
-            return {
-              ok: false,
-              summary: '写手续跑状态缺失',
-              data: '写手的续跑状态不完整，无法接着写。'
-            }
-          }
-          writer = restoreWriter(sub.writer, sub.task, sub.system, b)
-        } else {
-          sayDispatch(opts, name, `写${heading}`, brief)
-          const styleRefs = await genStyleRefs(b, { title: heading, text: brief }, signal)
-          writer = createWriter({
-            book: b,
-            lineId: line.id,
-            brief,
-            needsTitle: untitled,
-            // 走向卡早已废除：写手看的是作者的真实倾向（或已批准的计划），不是任务指令原文
-            direction: opts.chapterDirection,
-            plan: opts.chapterPlan,
-            targetWords,
-            styleRefs: styleRefs || undefined,
-            signal,
-            onProgress: opts.onProgress
-          })
-        }
-        const child = await runWriter(writer, subHost, sub?.loop)
-        if (child.paused) {
-          return pausedSub('write', writer.spec, child, {
-            lineId: line.id,
-            rewriting: false,
-            targetWords,
-            session: writer.session.save()
-          })
-        }
+        sayDispatch(opts, name, `写${heading}`, brief)
+        const styleRefs = await genStyleRefs(b, { title: heading, text: brief }, signal)
+        const writer = createWriter({
+          book: b,
+          lineId: line.id,
+          brief,
+          needsTitle: untitled,
+          // 走向卡早已废除：写手看的是作者的真实倾向（或已批准的计划），不是任务指令原文
+          direction: opts.chapterDirection,
+          plan: opts.chapterPlan,
+          targetWords,
+          styleRefs: styleRefs || undefined,
+          signal,
+          onProgress: opts.onProgress
+        })
+        const child = await runWriter(writer, subHost)
         const outcome = writer.session.settle(child.text)
         if (!outcome.ok) {
           return {
@@ -1472,39 +1318,17 @@ ${rows}
           const tooLong = briefTooLong(brief)
           if (tooLong) return { ok: false, summary: '重写要求不合格', data: tooLong }
           // 重写不查字数（加长/缩短都是常见的改稿要求），写手看着原章改
-          let writer: WriterRun
-          if (sub) {
-            // 续跑：写手接着改暂停时那一份（提示里的原章是暂停时的），不重新派卡
-            if (!sub.writer) {
-              return {
-                ok: false,
-                summary: '写手续跑状态缺失',
-                data: '写手的续跑状态不完整，无法接着改。'
-              }
-            }
-            writer = restoreWriter(sub.writer, sub.task, sub.system, b)
-          } else {
-            sayDispatch(opts, name, `重写《${chapter.title}》`, brief)
-            writer = createWriter({
-              book: b,
-              lineId: chapter.lineId,
-              brief,
-              original: chapter,
-              targetWords: 0,
-              signal,
-              onProgress: opts.onProgress
-            })
-          }
-          const child = await runWriter(writer, subHost, sub?.loop)
-          if (child.paused) {
-            return pausedSub('write', writer.spec, child, {
-              lineId: chapter.lineId,
-              rewriting: true,
-              originalId: chapterId,
-              targetWords: 0,
-              session: writer.session.save()
-            })
-          }
+          sayDispatch(opts, name, `重写《${chapter.title}》`, brief)
+          const writer = createWriter({
+            book: b,
+            lineId: chapter.lineId,
+            brief,
+            original: chapter,
+            targetWords: 0,
+            signal,
+            onProgress: opts.onProgress
+          })
+          const child = await runWriter(writer, subHost)
           const outcome = writer.session.settle(child.text)
           if (!outcome.ok) {
             return {
@@ -1543,8 +1367,7 @@ ${rows}
         const t = String(input.task ?? '').trim()
         if (!t) return { ok: false, summary: '调查任务为空', data: 'spawn_subagent 需要 task 参数' }
         const spec = researchSpec(t)
-        const child = await runSubagent(spec, subHost, sub?.loop)
-        if (child.paused) return pausedSub('research', spec, child)
+        const child = await runSubagent(spec, subHost)
         return {
           ok: true,
           summary: `调查员回报（${child.turns} 轮）`,

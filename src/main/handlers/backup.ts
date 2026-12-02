@@ -16,13 +16,8 @@ export const backupHandlers: Pick<
     return entry
   },
   'backup:restore': (_ctx, [name]) => {
-    // 暂停中的任务也算：换库会把它的续跑状态连同整库一起换掉，先让它继续或取消
     const busy = listJobsFor().some(
-      (j) =>
-        j.state === 'running' ||
-        j.state === 'queued' ||
-        j.state === 'waiting_user' ||
-        j.state === 'paused'
+      (j) => j.state === 'running' || j.state === 'queued' || j.state === 'waiting_user'
     )
     if (busy) throw new Error('有写作任务还没结束，等它结束或取消后再恢复')
     const result = restoreBackup(name)
