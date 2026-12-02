@@ -1,35 +1,11 @@
 # 任务交接板
 
-## 进行中：改章题并入 revise_chapter + 去掉改稿留底（2026-12-02 立项，同日口径更新）
-
-- 依据（用户原话）：「发现没有修改章节名的工具，看看能不能整合一下或新增」；追加「觉得用不上，去掉。另外我希望整合到旧的工具里重构一下工具，这样前端就不用改了」
-- 方向变更（取代同日上午的旧规格）：不再新增 `rename_chapter` 工具，改章题并入现有 `revise_chapter`；**整套「改稿留底」（`chapter_versions`）去掉**；前端零改动 → 不出 APK，合并后仅部署电脑端
-- 开发线：分支 `feat/rename-chapter`（worktree `…\754ca1\rename`，子代理实施；主会话验收、合并、部署）
-
-### 规格
-1. `revise_chapter`（`agent/loop.ts` 拦截工具）加**可选入参 `title`**（必须写进 `input_schema.properties`，踩坑 20）：
-   - 只给 `title`（无 edits / brief / instruction）= 纯改章题：清洗（去书名号 / 引号与「第 N 章：」序号前缀，复用 `writer.ts`）后为空、占位话、超 24 字 → `ok:false` 附原因；与现名相同 → ok「章题没变」；成功**直接 UPDATE 章题**，正文 / 纪要 / 字数不动，**不触发**改稿后台链（纪要重写 / 事件重抽 / 梗概合并——正文没变）
-   - `title` 可与 edits / brief / instruction 同用：先正文后章题，任一无效只拒那一部分、data 分头说明（口径由实施者定，汇报说明）
-   - 章须在当前线有效章序列里（沿用现有校验）；多条线共享的章注明「同时属于 N 条线，改名对各线生效」；`job:startRevise` 不变；只读下 revise_chapter 本就被拦
-2. **去掉留底**：`store.ts` 的 `replaceChapter` / `replaceChapterContent` 不再写 `chapter_versions`（删 `archiveChapterVersion`、30 版上限清理、没用的 reason 插桩；全文索引同步保留）；删契约通道 `chapter:listVersions` / `chapter:restoreVersion`（`contract.ts` + `handlers/books.ts` 三处同步，手机端与 agent 工具均未使用）；**表与已有数据不删、SCHEMA_VERSION 不动**（表里存着 12-01 深夜被改两章《圣女》《圣女·口承污》的原文，清不清等作者对那 6 章的决定）
-3. 冒烟：`smoke-robustness` 删留底断言（列出 / 恢复 / 上限 / v5 升 v6），加 revise_chapter 改章题断言（纯改名且正文逐字不变 / 无效章题 / 同名 / title+edits 同用 / 只读拦截 / 改稿后 `chapter_versions` 不再增长）；26 套全过
-4. 文档：`AGENTS.md`（删留底描述、revise_chapter 补 title、冒烟说明、踩坑 4 的 v6 备注对齐）、`DECISIONS.md` 记两条
-
-### 铁律
-不 deploy / apk / start / dev；不碰 3910 与生产数据目录；不读密钥；不做真实模型调用；不改 `providers.ts` / `config.ts` / `Settings.tsx` / `HANDOFF.md` / `mobile/src`（前端零改动）；不改表结构、不迁移、不删 `chapter_versions` 已有数据
-
-### 验证
-门禁 + `rm -rf dist && npm test`（26 套）+ 临时服务（端口 ≥3990）+ 本机桩行为抽查（前端不动，vite 构建可跳过）
-
-### 下一步
-子代理完成 → 验收 → 主 checkout `git merge --no-ff feat/rename-chapter` → `npm run verify` → 真实模型确认（聊天里让导演改章题；密钥按值脱敏、任何输出不得含密钥 / apiKeys；临时服务 ≥3990）→ 查生产 active → `npm run deploy`（**不出 APK**）→ 核对 health 与两本书 7 章 1 章 → 清分支与 worktree → HANDOFF 清回空闲 → 汇报（顺带问：12-01 被改 6 章是否恢复——留底里有两章原文、每日备份里有中午整库）
-
 ## 当前状态：空闲（2026-12-02）
 
-- 只读模式 + 暂停 / 继续 + 撤销聊天改稿点名闸**全部收线**：已合并、push，随 APK v4.11.0 上线（电脑端已部署）。现等用户新需求；
+- 改章题并入 `revise_chapter` + 去掉改稿留底**已收线**：已合并、push、电脑端已部署（`a715650`，只改主进程、不出 APK）；连同此前只读模式 + 暂停 / 继续 + 撤销点名闸（随 APK v4.11.0 上线），现等用户新需求；
   「候选清单」与「等作者决定」均未排期，做之前先逐项重新核实证据。生产数值见「主 checkout 关键事实」。
 
-- 主分支提交链（first-parent，新→旧）：`fbb45eb`（release v4.11.0）← `61f2752` ← `4fc8ba6`（只读模式 + 暂停合并）← `80fa177` ← `c95f5e6` ←
+- 主分支提交链（first-parent，新→旧）：`a715650`（改章题并入 revise_chapter、去掉改稿留底 合并）← `fbb45eb`（release v4.11.0）← `61f2752` ← `4fc8ba6`（只读模式 + 暂停合并）← `80fa177` ← `c95f5e6` ←
   `8e124fb`（撤销点名闸）← `31b2f83` ← `26a4ba6`（健壮性修复上线后清回空闲）← `6a2e3f3`（健壮性修复合并）← `72df7ac`（开线文档）← `1fa7576`（阶段三上线后清回空闲）←
   `d2e7f9c`（部署冒烟端口窗口防护）← `4e1ccd9`（阶段三收尾补丁合并）← `009caad` ← `c462aaa`（阶段三合并）← `c979d6a` ← `cf94885` ←
   `189708b`（阶段二补强三轮修正合并）← `5ed5102`（二轮修正合并）← `f6cdd02`（阶段二补强合并）← `ca09885` ← `5700572` ←
@@ -70,12 +46,12 @@
   是当前源码的构建 → 出包 → **全部成功才**提交 `chore(release): vX` + 打 tag（失败回滚版本号）。
 - 冒烟回归全集：`npm test`（=build+`scripts/smoke-all.mjs`，26 套串行）；`npm run verify`
   = typecheck+lint+test，即完整门禁。输出很长——后台跑+重定向到文件+只看尾部。
-- 2026-12-02 基线：最近一次出包提交 `fbb45eb`（`chore(release): v4.11.0`，tag v4.11.0 已推送；其间的 `8e124fb` 撤销点名闸只改主进程），
-  与 origin 同步；生产 `/api/health` 自报 version 4.11.0 / `build.commit=fbb45eb` / `build.sourceHash=9de166f2a91124be`
+- 2026-12-02 基线：最近一次出包提交 `fbb45eb`（`chore(release): v4.11.0`，tag v4.11.0 已推送；其间的 `8e124fb` 撤销点名闸、`a715650` 改章题并入 revise_chapter + 去掉改稿留底都只改主进程），
+  与 origin 同步；生产 `/api/health` 自报 version 4.11.0 / `build.commit=a715650` / `build.sourceHash=405a1b2e6b228aec`
   （PID 会变，不要写死，需要时查 health），与 `node scripts/build-info.mjs --print` 一致（生产不落后）；
   手机端更新源 APK **v4.11.0-202612021058**（versionCode 29936338，4326404 字节；含只读钮 + 暂停 / 继续 + 写作页入书卡去快捷入口；
   v4.10.0 含移除 GLM + 长期记忆阶段一 + 写作链路简化；v4.8.0 含首页重设计 + 底部导航 + 范文功能重做）。
-  `SCHEMA_VERSION` 现为 6（2026-12-01 健壮性修复迁移 5→6：`chapter_versions.title` / `summary`；阶段三 4→5 的升级前快照 `backup-pre-migrate-20261201-120808.db` 已确认存在）。
+  `SCHEMA_VERSION` 现为 6（迁移 5→6 加了 `chapter_versions.title` / `summary`，但 2026-12-02 已去掉整套改稿留底、不再写入，表成死表、已有 17 行保留，清不清等作者对 12-01 被改 6 章的决定；阶段三 4→5 的升级前快照 `backup-pre-migrate-20261201-120808.db` 已确认存在）。
   两本书现为 **7 章 / 1 章**（第 7 章是作者 12-01 夜里自己写的）、各绑 2 本范文。
   用户若仍停在 4.7.0，需用浏览器打开 `http://100.100.62.8:3910/api/mobile/apk?vc=29936338` 安装（见「待用户真机验收」）。
 - **判断生产是否落后：比对 `/api/health` 的 `build.sourceHash` 与
@@ -117,6 +93,8 @@
   当进行中，恢复备份把 paused 算「未结束」。
 - **真实 DeepSeek 确认**（临时数据目录、端口 3991，121 次调用）：只读聊天里写工具与意图工具被拦、内容逐字不变；写作聊天不受影响；写章任务在写手读工具后（2 秒）与
   第 2 段交稿后（28 秒）停下、无半截章，续跑后已收正文原样入书、只入书一章、梗概照常更新；聊天任务能停能续；已结束任务暂停返回 400「任务已结束，无法暂停」；日志无异常。
+
+- **改章题并入 `revise_chapter` + 去掉改稿留底**（合并 `a715650`，只改主进程、电脑端已部署、不出 APK）：`revise_chapter` 加可选 `title`（只给 title = 纯改章题，正文 / 纪要 / 字数不动、无效章题拒、同名 ok「章题没变」、可与 edits / brief / instruction 同用）；去掉整套改稿留底（`store` 不再写 `chapter_versions`，删 `chapter:listVersions` / `chapter:restoreVersion` 契约通道，表成死表）。提交链 `2386e18 refactor(agent)` / `a2e25a6 test(smoke)` / `aee5786 docs`。真实 DeepSeek 确认：把第一章「半块铜」改成「潮汐灯塔·上」，章题变、正文 / 纪要 / 字数逐字不变。
 
 ### 2026-12-01 这一轮（只改主进程，电脑端已部署、不出 APK）
 
@@ -279,7 +257,7 @@
 - 入书卡建议钮（`recap.quickActions` → `DoneCards.SuggestionChips`）去留：现为只读开着时整组不显示；推荐改成把建议发成一条聊天消息。
 - 阅读页章末改章条（`QuickActionsBar`，一键起改章任务、不走聊天、不受只读约束）要不要删。
 - 12-01 夜里被改的 6 章（第 2–7 章，268 处）是否从中午备份单独取回（`backup-daily-20261201-111335.db.gz` / `backup-pre-migrate-20261201-120808.db`）——
-  **动正式数据，等用户点头**。
+  **动正式数据，等用户点头**；若决定不恢复，`chapter_versions` 死表（17 行，含《圣女》《圣女·口承污》两章原文）可一并清空。
 - 「聊天里随口让它审计不做巩固」（手动「跑一次全书审计」才做巩固）的口径是否合适。
 - 轮换 DeepSeek 密钥（12-02 再次提醒，见「事件记录（2026-12-02）」）。
 
