@@ -122,7 +122,6 @@ export default function Write() {
               jobsById={jobsById}
               chaptersById={chaptersById}
               refresh={refresh}
-              refreshAll={refreshAll}
             />
           ))}
           {pending.map((p) => (

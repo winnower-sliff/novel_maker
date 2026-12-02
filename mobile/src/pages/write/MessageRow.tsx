@@ -14,14 +14,12 @@ export const MessageRow = memo(function MessageRow({
   msg,
   jobsById,
   chaptersById,
-  refresh,
-  refreshAll
+  refresh
 }: {
   msg: ChatMessageRow
   jobsById: Map<string, Job>
   chaptersById: Map<string, { id: string; orderNo: number; title: string; wordCount: number }>
   refresh: () => void
-  refreshAll: () => void
 }) {
   if (msg.role === 'user') {
     return (
@@ -49,7 +47,6 @@ export const MessageRow = memo(function MessageRow({
           step={typeof meta.step === 'string' ? meta.step : ''}
           chaptersById={chaptersById}
           refresh={refresh}
-          refreshAll={refreshAll}
         />
       )
     }

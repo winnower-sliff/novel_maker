@@ -205,13 +205,6 @@ const QUEUE_RAW = [
         title: '断刀的来历',
         detail: '刀柄内侧刻着被磨掉一半的「沈」字，父亲至死不肯解释。'
       }
-    ],
-    quickActions: [
-      {
-        label: '补老船工视角',
-        instruction: '在结尾加一小段老船工视角，暗示他早就知道蔗糖筐里有人。'
-      },
-      { label: '伏笔埋深', instruction: '把「沈」字刻痕的发现写得更隐蔽，不要直接点出刻痕含义。' }
     ]
   }),
   // M4：revise（改写后的整章正文）
@@ -454,9 +447,7 @@ const AGENT_QUEUE = [
     tool_calls: [
       {
         name: 'commit_chapter',
-        arguments: {
-          quickActions: [{ label: '补老船工视角', instruction: '结尾加一小段老船工视角。' }]
-        }
+        arguments: {}
       }
     ]
   },

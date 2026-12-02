@@ -3,7 +3,6 @@ import { useQuery } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import { BottomSheet } from '../components/BottomSheet'
 import { ErrorBox } from '../components/ErrorBox'
-import QuickActionsBar from '../components/QuickActionsBar'
 import { loadJson, saveJson } from '../lib/persist'
 import { useBook } from '../lib/queries'
 import { type Appearance, applySystemBars } from '../lib/systemBars'
@@ -350,8 +349,6 @@ export default function Read() {
             </button>
           </div>
         )}
-
-        <QuickActionsBar chapterId={chapter.id} refresh={() => setBookSub('write')} dark={dark} />
 
         <div className="mt-3 flex gap-3">
           <button
