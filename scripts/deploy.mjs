@@ -59,9 +59,7 @@ async function activeJobs(port) {
       signal: AbortSignal.timeout(3000)
     })
     const body = await res.json()
-    return (body.result ?? []).filter(
-      (j) => !['done', 'failed', 'cancelled', 'paused'].includes(j.state)
-    )
+    return (body.result ?? []).filter((j) => !['done', 'failed', 'cancelled'].includes(j.state))
   } catch {
     return []
   }

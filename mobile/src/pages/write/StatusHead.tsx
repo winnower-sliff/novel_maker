@@ -3,9 +3,8 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { BottomSheet } from '../../components/BottomSheet'
 import { qk, useBook, useStatusCard } from '../../lib/queries'
-import { toastError } from '../../lib/toastStore'
 
-/** 顶部现状摘要（一行胶囊，点开展开；随流滚走）。任务在途变体：状态 + 暂停 / 继续 / 取消。 */
+/** 顶部现状摘要（一行胶囊，点开展开；随流滚走）。任务在途变体：状态 + 取消。 */
 export default function StatusHead({ bookId, active }: { bookId: string; active?: Job | null }) {
   const { data: card } = useStatusCard(bookId)
   const { data: detail } = useBook(bookId)
@@ -13,9 +12,6 @@ export default function StatusHead({ bookId, active }: { bookId: string; active?
   const [open, setOpen] = useState(false)
   const [planBusy, setPlanBusy] = useState(false)
   const [cancelConfirm, setCancelConfirm] = useState(false)
-  /** 已请求暂停、还在等它把手头这步做完的任务 */
-  const [pausing, setPausing] = useState<string | null>(null)
-  const [pauseBusy, setPauseBusy] = useState(false)
 
   const planMode = detail?.book.planMode ?? false
   const togglePlan = async () => {
@@ -28,80 +24,22 @@ export default function StatusHead({ bookId, active }: { bookId: string; active?
     }
   }
 
-  const live =
-    active && (active.state === 'running' || active.state === 'queued' || active.state === 'paused')
-      ? active
-      : null
+  const live = active && (active.state === 'running' || active.state === 'queued') ? active : null
   if (live) {
     const cancel = async () => {
       setCancelConfirm(false)
       await window.api.job.cancel(live.id)
       await qc.invalidateQueries({ queryKey: qk.jobs(bookId) })
     }
-    // 只有跑在 agent 循环里的任务能停：聊天，写章任务的 agent 段；出计划书 / 改章 / 审读一气呵成，没有「下一步」可停
-    const pausable = live.kind === 'chat' || (live.kind === 'write' && live.step === 'agent')
-    const waitingToPause = live.state === 'running' && pausing === live.id
-    const pause = async () => {
-      setPauseBusy(true)
-      try {
-        await window.api.job.pause(live.id)
-        setPausing(live.id)
-      } catch (e) {
-        toastError(e, '暂停失败')
-      } finally {
-        setPauseBusy(false)
-      }
-    }
-    const resume = async () => {
-      setPauseBusy(true)
-      try {
-        await window.api.job.resume(live.id)
-      } catch (e) {
-        toastError(e, '继续失败')
-      } finally {
-        setPauseBusy(false)
-        await qc.invalidateQueries({ queryKey: qk.jobs(bookId) })
-      }
-    }
-    const status =
-      live.state === 'queued'
-        ? '排队中，前一个任务完成后自动开始'
-        : live.state === 'paused'
-          ? '已暂停，随时可以继续'
-          : waitingToPause
-            ? '做完手头这一步就暂停…'
-            : runText(live)
+    const status = live.state === 'queued' ? '排队中，前一个任务完成后自动开始' : runText(live)
     // 命中区撑到 40px（负 margin 抵消占位、横向补内边距）：胶囊看着还是一行小字，手指好点
     const action =
       '-my-2.5 flex min-h-10 min-w-10 shrink-0 items-center justify-center px-2.5 text-[11px] disabled:opacity-50'
     return (
       <div className="px-4 pt-3">
         <div className="flex items-center gap-2 rounded-full border border-orange-200 bg-orange-50 px-3.5 py-1.5">
-          <span
-            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-              live.state === 'paused' ? 'bg-stone-400' : 'animate-pulse bg-orange-500'
-            }`}
-          />
+          <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-orange-500" />
           <span className="min-w-0 flex-1 truncate text-[11px] text-orange-700">{status}</span>
-          {live.state === 'paused' ? (
-            <button
-              type="button"
-              disabled={pauseBusy}
-              className={`${action} font-medium text-orange-700`}
-              onClick={() => void resume()}
-            >
-              继续
-            </button>
-          ) : live.state === 'running' && pausable && !waitingToPause ? (
-            <button
-              type="button"
-              disabled={pauseBusy}
-              className={`${action} font-medium text-orange-700`}
-              onClick={() => void pause()}
-            >
-              暂停
-            </button>
-          ) : null}
           <button
             type="button"
             className={`${action} text-stone-400 underline underline-offset-2`}

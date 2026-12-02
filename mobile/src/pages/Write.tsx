@@ -1,3 +1,4 @@
+import { isInjectableJob } from '@shared/types'
 import { useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { qk, useBook, useJobBriefs, useJobFlow, useMessages } from '../lib/queries'
@@ -22,6 +23,8 @@ export default function Write() {
   const { data: detail } = useBook(bookId)
   const jobs = flow?.jobs ?? []
   const { data: briefs } = useJobBriefs(bookId)
+  // 导演在跑（chat 或写章的导演段）时再发的话会直接插给它，不另起任务——输入框占位据此改口
+  const injectable = active ? isInjectableJob(active) : false
 
   // 乐观消息：点发送立刻上墙（半透明+转圈），服务器确认落库后撤掉由真实消息顶上
   const [pending, setPending] = useState<
@@ -160,7 +163,7 @@ export default function Write() {
         <div className="h-3" />
       </div>
 
-      <InputBar active={active} refresh={refreshAll} onSend={sendPending} />
+      <InputBar active={active} injectable={injectable} refresh={refreshAll} onSend={sendPending} />
     </div>
   )
 }

@@ -1396,6 +1396,31 @@ export function listMessages(
   return (db.prepare(sql).all(...vals) as Record<string, unknown>[]).map(rowToMessage).reverse()
 }
 
+/** 改一条消息的 meta（合并语义）：插话送达后回写 deliveredAt，作者的气泡从「等导演」翻成「已看到」 */
+export function patchMessageMeta(
+  id: string,
+  patch: Record<string, unknown>
+): ChatMessageRow | null {
+  const db = getDb()
+  const row = db.prepare('SELECT meta FROM messages WHERE id = ?').get(id) as
+    | { meta: string }
+    | undefined
+  if (!row) return null
+  let meta: Record<string, unknown> = {}
+  try {
+    meta = JSON.parse(row.meta) as Record<string, unknown>
+  } catch {
+    // 旧数据 meta 不是合法 JSON：当作空对象重建
+  }
+  db.prepare('UPDATE messages SET meta = ? WHERE id = ?').run(
+    JSON.stringify({ ...meta, ...patch }),
+    id
+  )
+  return rowToMessage(
+    db.prepare('SELECT * FROM messages WHERE id = ?').get(id) as Record<string, unknown>
+  )
+}
+
 // ── jobs（任务流水线 W12；执行编排在 jobs.ts） ───────────────────────────────
 
 export function insertJob(input: {

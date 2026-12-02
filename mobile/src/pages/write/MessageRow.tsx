@@ -9,6 +9,16 @@ function hhmm(ts: number): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
+/** 插话气泡下的状态：送达 → 已看到；任务还在跑 → 等；任务结束都没送到 → 没赶上（任务快照缺失时不说） */
+function injectionNote(meta: Record<string, unknown>, job: Job | undefined) {
+  if (typeof meta.deliveredAt === 'number') return { text: '导演已看到', live: false }
+  if (job && (job.state === 'running' || job.state === 'queued')) {
+    return { text: '等导演手头这轮做完', live: true }
+  }
+  if (job) return { text: '没赶上，这句没被处理', live: false }
+  return null
+}
+
 /** 单条消息分派：user 气泡 / 工具卡 / job 节点卡 / 导演白话气泡（memo 化） */
 export const MessageRow = memo(function MessageRow({
   msg,
@@ -21,17 +31,28 @@ export const MessageRow = memo(function MessageRow({
   chaptersById: Map<string, { id: string; orderNo: number; title: string; wordCount: number }>
   refresh: () => void
 }) {
+  const meta = msg.meta ?? {}
   if (msg.role === 'user') {
+    // 插进在跑任务的那句：气泡下一行说明导演看没看到（送达后服务端回写 deliveredAt）
+    const note =
+      meta.injected === true ? injectionNote(meta, jobsById.get(String(meta.jobId))) : null
     return (
-      <div className="flex justify-end px-4 py-1.5">
+      <div className="flex flex-col items-end px-4 py-1.5">
         <div className="max-w-[85%] rounded-2xl rounded-tr-sm bg-orange-600 px-3.5 py-2 text-sm leading-relaxed whitespace-pre-wrap text-white">
           {msg.content}
         </div>
+        {note && (
+          <div className="mt-0.5 flex items-center gap-1 pr-1 text-[10px] text-stone-400">
+            {note.live && (
+              <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-orange-300" />
+            )}
+            {note.text}
+          </div>
+        )}
       </div>
     )
   }
 
-  const meta = msg.meta ?? {}
   if (meta.kind === 'tool') {
     return <ToolCard msg={msg} />
   }

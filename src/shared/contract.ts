@@ -262,16 +262,14 @@ export const invokeContract = {
   'job:startReview': { args: z.tuple([z.string()]), ret: ret<Job>() },
   'job:startAudit': { args: z.tuple([z.string()]), ret: ret<Job>() },
   'job:startDiagnose': { args: z.tuple([z.string(), z.string()]), ret: ret<Job>() },
-  // 第三参 = 作者发这句话时开着「只读」：模式随消息走，任务按开始时的模式跑完（运行中不响应开关变化）
+  // 第三参 = 作者发这句话时开着「只读」：模式随消息走，任务按开始时的模式跑完（运行中不响应开关变化）。
+  // 同书有导演在跑时这句话插给它、不另起任务——返回的就是那个在跑的任务
   'job:startChat': {
     args: z.tuple([z.string(), z.string(), z.boolean().optional()]),
     ret: ret<Job>()
   },
   'job:retry': { args: z.tuple([z.string()]), ret: ret<Job>() },
   'job:cancel': { args: z.tuple([z.string()]), ret: ret<Job>() },
-  // 暂停：手头这一步做完在安全点停下（返回的仍是运行中的快照，paused 经 job:update 推送）；继续：重新排队、从停下处接着跑
-  'job:pause': { args: z.tuple([z.string()]), ret: ret<Job>() },
-  'job:resume': { args: z.tuple([z.string()]), ret: ret<Job>() },
   'job:get': { args: z.tuple([z.string()]), ret: ret<Job | null>() },
   'job:list': { args: z.tuple([z.string().optional()]), ret: ret<Job[]>() },
   'job:listBriefs': { args: z.tuple([z.string().optional()]), ret: ret<Job[]>() },
@@ -331,8 +329,6 @@ export type RetOf<C extends InvokeChannels> = (typeof invokeContract)[C]['ret']
 export interface EventContract {
   /** 任务状态变化（含 waiting_user 提醒、done/failed 终态） */
   'job:update': [jobId: string, job: Job]
-  /** agent 工具卡实时推送（每次工具调用一条） */
-  'job:activity': [jobId: string, act: { tool: string; summary: string; ok: boolean }]
   /**
    * 生成进度（写手已写字数——正文不进聊天流，时间轴只报进度）；null = 写手收工，收起进度。
    * 同一份进度落在 job.payload.progress，断线重连后以它为准
@@ -340,13 +336,12 @@ export interface EventContract {
   'job:progress': [jobId: string, p: { phase: 'draft' | 'revise'; chars: number } | null]
   /** 导演白话流式增量（chat 气泡）；total=累计长度，失配即全量补拉 */
   'job:delta': [jobId: string, kind: 'text' | 'thinking', chunk: string, total: number]
-  /** 聊天流新消息落库（agent 运行中实时推，前端精确追加不整页重拉） */
+  /** 聊天流新消息落库（agent 运行中实时推，前端精确追加不整页重拉）；工具卡也走这里 */
   'message:append': [msg: ChatMessageRow]
 }
 
 export const EVENT_CHANNELS = [
   'job:update',
-  'job:activity',
   'job:progress',
   'job:delta',
   'message:append'
@@ -429,13 +424,10 @@ export interface Api {
     startChat: InvokeFn<'job:startChat'>
     retry: InvokeFn<'job:retry'>
     cancel: InvokeFn<'job:cancel'>
-    pause: InvokeFn<'job:pause'>
-    resume: InvokeFn<'job:resume'>
     get: InvokeFn<'job:get'>
     list: InvokeFn<'job:list'>
     listBriefs: InvokeFn<'job:listBriefs'>
     onUpdate: SubscribeFn<'job:update'>
-    onActivity: SubscribeFn<'job:activity'>
     onProgress: SubscribeFn<'job:progress'>
     onDelta: SubscribeFn<'job:delta'>
   }

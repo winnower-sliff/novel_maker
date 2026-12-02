@@ -1,13 +1,13 @@
-import type { AgentLoopState, ChatMessage, Job, JobPayload } from '../shared/types.js'
-import { interceptorDefs, type LoopOpts, runAgentLoop } from './agent/loop.js'
-import { toolDefs } from './agent/tools.js'
 import {
-  emitJob,
-  emitJobActivity,
-  emitJobDelta,
-  emitJobProgress,
-  emitMessageAppend
-} from './broadcast.js'
+  type ChatMessage,
+  type ChatMessageRow,
+  isInjectableJob,
+  type Job,
+  type JobPayload
+} from '../shared/types.js'
+import { type Injection, interceptorDefs, type LoopOpts, runAgentLoop } from './agent/loop.js'
+import { toolDefs } from './agent/tools.js'
+import { emitJob, emitJobDelta, emitJobProgress, emitMessageAppend } from './broadcast.js'
 import { noteRevisedForArchive, scheduleEventExtraction } from './director/archive.js'
 import { isQuotaError } from './director/callJson.js'
 import { scheduleSummaryProofread } from './director/consolidate.js'
@@ -38,6 +38,7 @@ import {
   listJobs,
   listMessages,
   nextQueuedJob,
+  patchMessageMeta,
   previousChapter,
   replaceChapterContent,
   updateJob
@@ -49,9 +50,8 @@ import {
  * - 入队即返回：启动接口同步返回任务快照，不等任务跑完（手机端 HTTP 30s 就超时）
  * - 取消/看门狗真正中止：AbortSignal 贯穿到每次模型调用，收尾是条件写入——
  *   已被取消的任务不会被「跑完的执行器」覆盖成 done
- * - 暂停：pauseJob 只登记请求，agent 循环在安全点停下（不打断落库中的操作），任务转 paused、
- *   续跑状态进 payload；paused 不占队列、不看门狗、重启后保留；resumeJob 重新排队从停下处接着跑
  * - 每步落库（jobs.step+payload），waiting_user 等作者操作
+ * - 插话：同书有导演在跑时作者再发的话不另起任务，排进它的插话队列由循环在模型调用前取走（见 injections）
  * - 看门狗：running 超 10 分钟无进展标 failed
  */
 
@@ -63,10 +63,41 @@ type Runner = (job: Job, signal: AbortSignal) => Promise<Job | null>
 const running = new Map<string, AbortController>()
 
 /**
- * 暂停请求登记（内存态）：作者点暂停后记下任务 id，agent 循环在下一个安全点看到它就停下并落 paused。
- * 只是「请求」而不落库：请求到停下之间服务重启的话，在跑的任务本来就会被标失败（可重试）
+ * 作者插话：同书有可插的在跑任务时，`startChat` 不新建任务而是把话排进它的插话队列，
+ * agent 循环在每次模型调用之前取走（LoopOpts.takeInjection）；任务结束（不论成败）队列随之丢弃
  */
-const pausing = new Set<string>()
+type Injectable = Injection & { msgId: string }
+const injections = new Map<string, Injectable[]>()
+
+/** 同书可插话的在跑任务（规则见 shared/types.ts 的 isInjectableJob） */
+function injectableJob(bookId: string): Job | null {
+  for (const id of running.keys()) {
+    const job = getJob(id)
+    if (job?.bookId === bookId && isInjectableJob(job)) return job
+  }
+  return null
+}
+
+/**
+ * 插话钩子：送达后回写消息行的 deliveredAt 并推任务更新（手机端把气泡翻成「导演已看到」）；
+ * 只读任务被写作模式的插话解锁时，把任务的 readOnly 清掉（之后的任务快照与真相一致）
+ */
+function injectionHooks(
+  job: Job
+): Pick<LoopOpts<Injectable>, 'takeInjection' | 'onInjected' | 'onUnlocked'> {
+  return {
+    takeInjection: () => injections.get(job.id)?.shift(),
+    onInjected: (items) => {
+      for (const it of items) patchMessageMeta(it.msgId, { deliveredAt: Date.now() })
+      const current = getJob(job.id)
+      if (current) emitJob(current)
+    },
+    onUnlocked: () => {
+      const current = updateJob(job.id, { payload: { readOnly: undefined } })
+      if (current) emitJob(current)
+    }
+  }
+}
 
 const runners: Partial<Record<Job['kind'], Runner>> = {
   write: runAgentWriteJob,
@@ -129,13 +160,11 @@ async function guarded(jobId: string, controller: AbortController, run: Runner):
     }
     const raw = String((err as Error)?.message ?? err)
     const quota = isQuotaError(err)
-    // 续跑状态只对 paused 有意义：失败后重试是从头跑，留着只是一大块没用的数据
     const failed = finishJob(jobId, {
       state: 'failed',
       error: quota
         ? `额度不足：模型账户余额/额度已耗尽（${raw}）。请到对应平台充值后，回来点「重试」。`
         : raw,
-      payload: current.payload.resume ? { resume: undefined } : undefined,
       watchdogAt: 0
     })
     if (failed?.state === 'failed') {
@@ -143,8 +172,8 @@ async function guarded(jobId: string, controller: AbortController, run: Runner):
       emitJob(failed)
     }
   } finally {
+    injections.delete(jobId)
     running.delete(jobId)
-    pausing.delete(jobId)
     pump()
   }
 }
@@ -184,10 +213,11 @@ function userMsg(
   })
 }
 
-/** 落库+广播：聊天流新行实时推给前端（message:append），运行中也能上墙 */
-function pushMessage(input: Parameters<typeof appendMessage>[0]): void {
+/** 落库+广播：聊天流新行实时推给前端（message:append），运行中也能上墙；返回落库的行（插话要记它的 id） */
+function pushMessage(input: Parameters<typeof appendMessage>[0]): ChatMessageRow {
   const row = appendMessage(input)
-  if (row) emitMessageAppend(row)
+  emitMessageAppend(row)
+  return row
 }
 
 /**
@@ -271,37 +301,14 @@ function revisionSink(): { onChapterRevised: (chapterId: string) => void; flush:
   }
 }
 
-/** agent say 落库工厂：工具卡同时实时广播（job:activity） */
+/** agent say 落库工厂：工具卡随 message:append 实时上墙 */
 function agentSay(
   jobId: string,
   bookId: string
 ): (content: string, meta?: Record<string, unknown>) => void {
   return (content, meta) => {
     pushMessage({ bookId, role: 'assistant', content, meta: { jobId, ...meta } })
-    if (meta?.kind === 'tool') {
-      emitJobActivity(jobId, {
-        tool: String(meta.tool ?? ''),
-        summary: String(meta.summary ?? ''),
-        ok: meta.ok !== false
-      })
-    }
   }
-}
-
-/**
- * 暂停落地：任务转 paused（条件写入——停下前已被取消的不覆盖）、续跑状态进 payload、时间轴落一张「已暂停」卡。
- * 看门狗与重启恢复都只认 running：paused 天然不计时、重启后原样保留
- */
-function settlePaused(job: Job, state: AgentLoopState): Job | null {
-  const paused = finishJob(job.id, {
-    state: 'paused',
-    payload: { resume: state },
-    watchdogAt: 0
-  })
-  if (paused?.state === 'paused') {
-    note(job.id, 'paused', '导演已暂停：手头这一步做完就停了，随时可以继续')
-  }
-  return paused
 }
 
 // ── 各步执行 ─────────────────────────────────────────────────────────────────
@@ -309,8 +316,7 @@ function settlePaused(job: Job, state: AgentLoopState): Job | null {
 /** 写章直通入口（走向卡已废除，用户决策：聊天驱动，agent 自主定走向）。 */
 async function runAgentWriteJob(job: Job, signal: AbortSignal): Promise<Job | null> {
   const book = getBook(job.bookId)
-  // 续跑的任务直接回到写章流程：书后来开了计划模式也不该让它重新出计划书
-  if (book?.planMode && !job.payload.resume) return runPlanJob(job, signal)
+  if (book?.planMode) return runPlanJob(job, signal)
   const direction = job.payload.direction ?? {
     source: 'free' as const,
     text: job.payload.directionHint ?? ''
@@ -408,8 +414,6 @@ async function runAgentChapterJob(
       mode: 'chapter',
       chapterDirection: planMode ? '' : direction.text,
       chapterPlan: planMode ? direction.text : undefined,
-      resume: job.payload.resume,
-      pauseRequested: () => pausing.has(job.id),
       tools: [...toolDefs(), ...interceptorDefs('chapter')],
       signal,
       onDelta: chatSaver(job.id),
@@ -417,6 +421,7 @@ async function runAgentChapterJob(
       onTurn: () => updateJob(job.id, { watchdogAt: Date.now() }),
       onProgress: progressRelay(job.id),
       onChapterRevised: revisions.onChapterRevised,
+      ...injectionHooks(job),
       onChapterCommitted: (chapter, extra) => {
         note(job.id, 'chapter', `《${chapter.title}》已入书`)
         updateJob(job.id, {
@@ -443,11 +448,10 @@ async function runAgentChapterJob(
         }
       }
     })
-    if (result.paused) return settlePaused(job, result.paused)
     return finishJob(job.id, {
       state: 'done',
       step: '',
-      payload: { answer: result.text, resume: undefined },
+      payload: { answer: result.text },
       watchdogAt: 0
     })
   } finally {
@@ -659,6 +663,9 @@ export function startChat(bookId: string, text: string, readOnly = false): Job {
   if (!line) throw new Error('书没有激活线')
   const t = text.trim()
   if (!t) throw new Error('消息不能为空')
+  // 同书有导演在跑：这句话插给它，不另起任务（在跑的看不到排队里的话——纠偏、追加只有插话才赶得上）
+  const target = injectableJob(bookId)
+  if (target) return inject(target, t, readOnly)
   // 模式随消息：记进任务 payload，之后开关怎么切都不影响这个任务
   const job = insertJob({
     bookId,
@@ -668,6 +675,20 @@ export function startChat(bookId: string, text: string, readOnly = false): Job {
   })
   userMsg(bookId, t, job.id, 'chat')
   return enqueue(job, runChatJob)
+}
+
+/** 插话：作者的话照常落时间轴（meta 记 injected 与目标任务），排进目标任务的插话队列；返回目标任务快照 */
+function inject(target: Job, text: string, readOnly: boolean): Job {
+  const row = pushMessage({
+    bookId: target.bookId,
+    role: 'user',
+    content: text,
+    meta: { kind: 'chat', jobId: target.id, injected: true, readOnly: readOnly || undefined }
+  })
+  const queue = injections.get(target.id) ?? []
+  queue.push({ text, readOnly: readOnly || undefined, msgId: row.id })
+  injections.set(target.id, queue)
+  return getJob(target.id) ?? target
 }
 
 async function runChatJob(job: Job, signal: AbortSignal): Promise<Job | null> {
@@ -700,8 +721,6 @@ async function runChatJob(job: Job, signal: AbortSignal): Promise<Job | null> {
       history,
       mode: 'free',
       readOnly: job.payload.readOnly === true,
-      resume: job.payload.resume,
-      pauseRequested: () => pausing.has(job.id),
       onChapterRevised: revisions.onChapterRevised,
       tools: [...toolDefs(), ...interceptorDefs('free')],
       signal,
@@ -722,6 +741,7 @@ async function runChatJob(job: Job, signal: AbortSignal): Promise<Job | null> {
         cs.reset()
         ts.reset()
       },
+      ...injectionHooks(job),
       // 意图动作（对话驱动开章/审读/审计）：避免 loop→jobs 循环依赖，经 actions 注入
       actions: {
         startChapter: (hint) => {
@@ -756,7 +776,6 @@ async function runChatJob(job: Job, signal: AbortSignal): Promise<Job | null> {
         }
       }
     })
-    if (result.paused) return settlePaused(job, result.paused)
     // loop 未落白话时（直接 finish）补一条，保证对话流有回音
     if (
       result.text &&
@@ -772,7 +791,7 @@ async function runChatJob(job: Job, signal: AbortSignal): Promise<Job | null> {
     return finishJob(job.id, {
       state: 'done',
       step: '',
-      payload: { answer: result.text, resume: undefined },
+      payload: { answer: result.text },
       watchdogAt: 0
     })
   } finally {
@@ -795,68 +814,10 @@ function maybeQueueAudit(bookId: string, lineId: string): void {
   pump()
 }
 
-/**
- * 能暂停的任务：只有跑在 agent 循环里的（聊天；写章任务的 agent 段）。
- * 出计划书、改章、审读、审计、诊断都是一气呵成的几步模型调用，没有「下一步」可停
- */
-function pauseRefusal(job: Job): string | null {
-  if (job.kind === 'chat') return null
-  if (job.kind === 'write') {
-    return job.step === 'plan'
-      ? '这一步是在出本章计划书，一次模型调用就完成，没法在中途暂停；计划出来后等你过目'
-      : null
-  }
-  const label =
-    job.kind === 'revise'
-      ? '改章'
-      : job.kind === 'review'
-        ? '审读'
-        : job.kind === 'audit'
-          ? '全书审计'
-          : job.kind === 'diagnose'
-            ? '诊断'
-            : `「${job.kind}」`
-  return `${label}任务是一气呵成的几步模型调用，中途停不下来；不想等可以取消`
-}
-
-/** 暂停：登记请求，agent 循环在下一个安全点（一轮结束 / 一个工具调用结束）停下并转 paused；立即返回，不等停下 */
-export function pauseJob(jobId: string): Job {
-  const job = requireJob(jobId)
-  if (job.state === 'paused') throw new Error('任务已经暂停了')
-  if (job.state === 'done' || job.state === 'failed' || job.state === 'cancelled') {
-    throw new Error('任务已结束，无法暂停')
-  }
-  if (job.state !== 'running') throw new Error('任务还没开始跑，开始后再暂停')
-  if (!running.has(jobId)) throw new Error('任务不在运行，无法暂停')
-  const refusal = pauseRefusal(job)
-  if (refusal) throw new Error(refusal)
-  pausing.add(jobId)
-  return job
-}
-
-/** 继续：paused 的任务带着续跑状态重新排队（排在队尾），轮到它时从停下处接着跑 */
-export function resumeJob(jobId: string): Job {
-  const job = requireJob(jobId)
-  if (job.state !== 'paused') throw new Error('任务不在暂停状态，不能继续')
-  if (!job.payload.resume)
-    throw new Error('这个任务没有留下可续跑的进度，不能继续；可以重试或重新发起')
-  if (!getBook(job.bookId)) throw new Error('书不存在')
-  const run = runners[job.kind]
-  if (!run) throw new Error('该任务不支持继续')
-  const queued = updateJob(jobId, { state: 'queued', watchdogAt: 0, error: '' })
-  if (queued) emitJob(queued) // 「已暂停」变「排队中」立刻推给手机，不等轮询
-  return enqueue(queued ?? job, run)
-}
-
-/** 取消（W11：主动取消=作废整章；二次确认由 UI 承担）。已入书的章不动；暂停中的任务同样可取消 */
+/** 取消（W11：主动取消=作废整章；二次确认由 UI 承担）。已入书的章不动 */
 export function cancelJob(jobId: string): Job {
   const job = requireJob(jobId)
-  if (
-    job.state !== 'queued' &&
-    job.state !== 'running' &&
-    job.state !== 'waiting_user' &&
-    job.state !== 'paused'
-  ) {
+  if (job.state !== 'queued' && job.state !== 'running' && job.state !== 'waiting_user') {
     throw new Error('任务已结束，无法取消')
   }
   const cancelled = updateJob(jobId, { state: 'cancelled', watchdogAt: 0 })
@@ -881,33 +842,19 @@ export function getJobById(jobId: string): Job | null {
   return getJob(jobId)
 }
 
-/** 任务列表不带续跑状态（几十到几百 KB 的对话与草稿，手机端用不着）；要用看 job:get */
-function stripResume(job: Job): Job {
-  if (job.payload.resume === undefined) return job
-  const { resume: _resume, ...payload } = job.payload
-  return { ...job, payload }
-}
-
 export function listJobsFor(bookId?: string): Job[] {
-  return listJobs(bookId).map(stripResume)
+  return listJobs(bookId)
 }
 
 /** 时间轴补全用：覆盖最近 200 条消息窗口的任务摘要，不带正文等大字段（job:list 只带最近 20 个） */
 export function listJobBriefs(bookId?: string): Job[] {
-  return listJobs(bookId, 300)
-    .map(stripResume)
-    .map((job) => {
-      const {
-        draftText: _draft,
-        thinkingText: _thinking,
-        answer: _answer,
-        ...payload
-      } = job.payload
-      return { ...job, payload }
-    })
+  return listJobs(bookId, 300).map((job) => {
+    const { draftText: _draft, thinkingText: _thinking, answer: _answer, ...payload } = job.payload
+    return { ...job, payload }
+  })
 }
 
-/** 启动时恢复：上个进程遗留的 running 任务标失败（可重试），排队中的继续跑；暂停中的原样保留（续跑状态在 payload 里） */
+/** 启动时恢复：上个进程遗留的 running 任务标失败（可重试），排队中的继续跑 */
 export function recoverJobsOnBoot(): void {
   for (const id of failInterruptedJobs()) {
     const job = getJob(id)

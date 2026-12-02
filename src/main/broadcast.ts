@@ -7,10 +7,9 @@ import type { EventSink } from './eventSink.js'
  *
  * 事件面（M7 重构 + 刷新重构）：
  * - job:update   job 状态变化（含 payload）
- * - job:activity 工具卡实时推送（agent 每次工具调用）
  * - job:progress 生成进度（正文/改章字数——正文不进聊天流，只有进度）
  * - job:delta    导演白话流式（chat 气泡；total=累计长度，前端校验失配即全量补拉）
- * - message:append 聊天流新行（agent 运行中实时上墙，不再等 job 结束）
+ * - message:append 聊天流新行（agent 运行中实时上墙，不再等 job 结束；工具卡也走这里）
  */
 
 let globalSink: EventSink | null = null
@@ -27,17 +26,6 @@ export function emitJob(job: Job): void {
 export function emitMessageAppend(msg: ChatMessageRow): void {
   if (!globalSink || globalSink.isClosed()) return
   globalSink.send('message:append', msg)
-}
-
-export interface JobActivity {
-  tool: string
-  summary: string
-  ok: boolean
-}
-
-export function emitJobActivity(jobId: string, act: JobActivity): void {
-  if (!globalSink || globalSink.isClosed()) return
-  globalSink.send('job:activity', jobId, act)
 }
 
 export interface JobProgress {

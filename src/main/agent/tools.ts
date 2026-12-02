@@ -80,6 +80,56 @@ function ctxLine(ctx: ToolCtx): { book: Book; lineId: string } {
   return { book, lineId: line.id }
 }
 
+/** 「最新一章」的几种说法：模型常把 last / 最新一章 当 chapterId 传 */
+const LAST_CHAPTER_RE = /^(?:last|latest|最新|最新一章|最近一章|最后一章|末章)$/i
+const CHAPTER_POSITION_RE = /^(?:第\s*)?(\d+)\s*章?$/
+
+/**
+ * 章节引用解析（read_chapter / revise_chapter / request_review 共用）。
+ * 模型除了章节 id，更常照作者的说法传「第 3 章」「3」「last」——以前一律回「章节不存在」，
+ * 白跑一轮 list_chapters 才拿得到 id（线上日志里隔几分钟一次）。按顺序认：
+ * 1. 精确 id（全书范围，不限本线：分叉线上的章靠 id 直达）；
+ * 2. 本线有效章的位置：「第 N 章」「N」「N章」（「第 N 章」= 本线有效章序列里的位置，跨线不可比）；
+ * 3. 最新一章：last / 最新 / 最近一章 / 末章；
+ * 4. 本线有效章里唯一的章题（可带书名号；重名不猜）。
+ */
+export function resolveChapterRef(
+  lineId: string,
+  ref: unknown
+): { chapter: Chapter } | { problem: string } {
+  const raw = typeof ref === 'string' ? ref.trim() : ''
+  if (!raw) return { problem: '没有给章节：传章节 id（list_chapters 里有），或「第N章」「last」。' }
+  const byId = store.getChapter(raw)
+  if (byId) return { chapter: byId }
+  const chapters = store.effectiveChapters(lineId)
+  const position = CHAPTER_POSITION_RE.exec(raw)
+  if (position) {
+    const chapter = chapters[Number(position[1]) - 1]
+    return chapter
+      ? { chapter }
+      : {
+          problem: `「${raw}」超出本线的章数（本线现有 ${chapters.length} 章）。「第 N 章」按本线有效章序列数，用 list_chapters 看有哪些章。`
+        }
+  }
+  if (LAST_CHAPTER_RE.test(raw)) {
+    const chapter = chapters.at(-1)
+    return chapter ? { chapter } : { problem: '当前线还没有章节。' }
+  }
+  const title = raw.replace(/^[《「『]|[》」』]$/g, '')
+  const hits = chapters.filter((c) => c.title === title)
+  const [only] = hits
+  if (hits.length === 1 && only) return { chapter: only }
+  if (hits.length > 1)
+    return {
+      problem: `本线有 ${hits.length} 章都叫《${title}》（${hits
+        .map((c) => `第 ${chapters.indexOf(c) + 1} 章`)
+        .join('、')}），没法确定是哪一章：改传章节 id 或「第N章」。`
+    }
+  return {
+    problem: `章节「${raw.slice(0, 30)}」不存在：不是章节 id，也不是本线的章序号、章题或「last」。用 list_chapters 查（返回序号、标题和 id）。`
+  }
+}
+
 const N = '\n'
 
 /** 沉淀证据参数（save_card / save_foreshadow 共用）：写章任务里必填 evidence，服务端核对原句确在正文里 */
@@ -120,16 +170,19 @@ export function toolDefs(): ToolDef[] {
     {
       name: 'read_chapter',
       description:
-        '读一章正文。默认从头截 6000 字；q=关键词定位读（跳到命中处读前后文，找原句/查接缝用）；from=从第几字起读；需要全文传 full:true。',
+        '读一章正文。chapterId 认章节 id、「第N章」（本线有效章的位置）、章题或「last」=最新一章，不传=最新一章。默认从头截 6000 字；q=关键词定位读（跳到命中处读前后文，找原句/查接缝用）；from=从第几字起读；需要全文传 full:true。',
       input_schema: {
         type: 'object',
         properties: {
-          chapterId: { type: 'string', description: '章节 id（来自 list_chapters）' },
+          chapterId: {
+            type: 'string',
+            description:
+              '章节 id（list_chapters 里有）、「第N章」序号、章题或「last」；不传=最新一章'
+          },
           q: { type: 'string', description: '关键词定位：跳到该词首次出现处读前后文' },
           from: { type: 'number', description: '从第几字起读（0 起）' },
           full: { type: 'boolean', description: 'true=不截断全文' }
-        },
-        required: ['chapterId']
+        }
       }
     },
     {
@@ -675,9 +728,10 @@ export function execTool(name: string, input: Record<string, unknown>, ctx: Tool
       }
     }
     case 'read_chapter': {
-      const id = String(input.chapterId ?? '')
-      const c = store.getChapter(id)
-      if (!c) return { ok: false, summary: '章节不存在', data: `章节 ${id} 不存在` }
+      const { lineId } = ctxLine(ctx)
+      const resolved = resolveChapterRef(lineId, input.chapterId ?? 'last')
+      if ('problem' in resolved) return { ok: false, summary: '章节不存在', data: resolved.problem }
+      const c = resolved.chapter
       // 定位起点：q 关键词命中处 / from 字数 / 默认开头
       let start = 0
       let loc = ''

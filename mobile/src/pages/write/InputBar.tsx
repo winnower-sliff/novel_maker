@@ -8,13 +8,16 @@ import { useKeyboardInset } from '../../lib/useKeyboardInset'
  * 没有任何隐式路由，杜绝「随便聊天被误判成走向」。
  * 「只读」是这里唯一的开关：开着时发出去的消息带 readOnly，导演只能查与说；
  * 它只跟下一条消息走，不动已经在跑的任务。
+ * 导演在跑时再发的话服务端直接插给它（不另起任务），占位文案据 injectable 说明是「插进当前任务」还是「排队」。
  */
 export default function InputBar({
   active,
+  injectable,
   refresh,
   onSend
 }: {
   active: Job | null
+  injectable: boolean
   refresh: () => void
   onSend: (text: string) => Promise<void>
 }) {
@@ -26,11 +29,9 @@ export default function InputBar({
   const setReadOnly = useReadOnlyStore((s) => s.setReadOnly)
   const busyRunning = !!active && (active.state === 'running' || active.state === 'queued')
   const placeholder = readOnly
-    ? busyRunning
-      ? '随便问，不会改动任何内容（会排队）'
-      : '随便问，不会改动任何内容'
+    ? `随便问，不会改动任何内容${busyRunning ? (injectable ? '（会插进当前任务）' : '（会排队）') : ''}`
     : busyRunning
-      ? '跟导演说…（会排队）'
+      ? `跟导演说…${injectable ? '（会插进当前任务）' : '（会排队）'}`
       : '跟导演聊剧情、要建议；想写新章直接说…'
 
   // 输入（含输入法组合输入）后在布局阶段同步量高，不会先画出一帧旧高度。量法：先还原 auto 才测得到

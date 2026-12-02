@@ -1039,11 +1039,13 @@ try {
     '写手的章题（去了书名号）入书；回执向导演交代章题是谁拟的、可改定'
   )
 
-  // B：commit_chapter 传真章题 → 覆盖写手拟的
+  // B：commit_chapter 传真章题 → 覆盖写手拟的；回执不能再把它说成占位话（真实模型把《圣女3》传进来时回执自相矛盾）
   const B = await writeTitled('待定', '潮退', { title: '雾夜行船' }, '改定章题')
   ok(
-    B.chapter.title === '雾夜行船' && B.cards.at(-2)?.meta?.summary === '《雾夜行船》已入书',
-    'commit_chapter 传真章题：覆盖写手拟的'
+    B.chapter.title === '雾夜行船' &&
+      B.cards.at(-2)?.meta?.summary === '《雾夜行船》已入书' &&
+      resultsOf(mainReqs()).some((t) => t.includes('《雾夜行船》（') && !t.includes('占位说法')),
+    'commit_chapter 传真章题：覆盖写手拟的，回执不说它是占位话'
   )
 
   // C：commit_chapter 传的还是占位话 → 沿用草稿章题并在 data 里说明

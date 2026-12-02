@@ -56,12 +56,6 @@ export default function App() {
         void qc.invalidateQueries({ queryKey: qk.statusCard(job.bookId) })
       }
     })
-    // 聚合条事件 → 全局 ticker store（切页不丢、回放即读）
-    const unActivity = window.api.job.onActivity((jobId, act) => {
-      tickerStore(jobId)
-        .getState()
-        .pushAct({ ...act, ts: Date.now() })
-    })
     const unProgress = window.api.job.onProgress((jobId, p) => {
       tickerStore(jobId).getState().setProgress(p)
     })
@@ -101,7 +95,6 @@ export default function App() {
     return () => {
       unAppend()
       unUpdate()
-      unActivity()
       unProgress()
       unDelta()
     }
