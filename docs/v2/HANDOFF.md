@@ -2,10 +2,10 @@
 
 ## 当前状态：空闲（2026-12-02）
 
-- 改章题并入 `revise_chapter` + 去掉改稿留底**已收线**：已合并、push、电脑端已部署（`a715650`，只改主进程、不出 APK）；连同此前只读模式 + 暂停 / 继续 + 撤销点名闸（随 APK v4.11.0 上线），现等用户新需求；
+- 删入书卡建议钮 + 阅读页章末改章条**已收线**（合并 `414b42f`，手机端 + 主进程都改、随 APK 重新出包上线）；连同改章题并入 `revise_chapter` + 去掉改稿留底（`a715650`，只改主进程）、只读模式 + 暂停 / 继续 + 撤销点名闸（随 APK v4.11.0 上线），现等用户新需求；
   「候选清单」与「等作者决定」均未排期，做之前先逐项重新核实证据。生产数值见「主 checkout 关键事实」。
 
-- 主分支提交链（first-parent，新→旧）：`a715650`（改章题并入 revise_chapter、去掉改稿留底 合并）← `fbb45eb`（release v4.11.0）← `61f2752` ← `4fc8ba6`（只读模式 + 暂停合并）← `80fa177` ← `c95f5e6` ←
+- 主分支提交链（first-parent，新→旧）：`414b42f`（删建议钮+章末改章条 合并）← `a715650`（改章题并入 revise_chapter、去掉改稿留底 合并）← `fbb45eb`（release v4.11.0）← `61f2752` ← `4fc8ba6`（只读模式 + 暂停合并）← `80fa177` ← `c95f5e6` ←
   `8e124fb`（撤销点名闸）← `31b2f83` ← `26a4ba6`（健壮性修复上线后清回空闲）← `6a2e3f3`（健壮性修复合并）← `72df7ac`（开线文档）← `1fa7576`（阶段三上线后清回空闲）←
   `d2e7f9c`（部署冒烟端口窗口防护）← `4e1ccd9`（阶段三收尾补丁合并）← `009caad` ← `c462aaa`（阶段三合并）← `c979d6a` ← `cf94885` ←
   `189708b`（阶段二补强三轮修正合并）← `5ed5102`（二轮修正合并）← `f6cdd02`（阶段二补强合并）← `ca09885` ← `5700572` ←
@@ -46,14 +46,14 @@
   是当前源码的构建 → 出包 → **全部成功才**提交 `chore(release): vX` + 打 tag（失败回滚版本号）。
 - 冒烟回归全集：`npm test`（=build+`scripts/smoke-all.mjs`，26 套串行）；`npm run verify`
   = typecheck+lint+test，即完整门禁。输出很长——后台跑+重定向到文件+只看尾部。
-- 2026-12-02 基线：最近一次出包提交 `fbb45eb`（`chore(release): v4.11.0`，tag v4.11.0 已推送；其间的 `8e124fb` 撤销点名闸、`a715650` 改章题并入 revise_chapter + 去掉改稿留底都只改主进程），
-  与 origin 同步；生产 `/api/health` 自报 version 4.11.0 / `build.commit=a715650` / `build.sourceHash=405a1b2e6b228aec`
+- 2026-12-02 基线：最近一次出包提交 `fbb45eb`（`chore(release): v4.11.0`，tag v4.11.0 已推送；其后的 `8e124fb` 撤销点名闸、`a715650` 改章题并入 revise_chapter + 去掉改稿留底、`414b42f` 删建议钮+章末改章条），
+  与 origin 同步；生产 `/api/health` 自报 version 4.11.0 / `build.commit=414b42f` / `build.sourceHash=88913d9340e308c7`
   （PID 会变，不要写死，需要时查 health），与 `node scripts/build-info.mjs --print` 一致（生产不落后）；
-  手机端更新源 APK **v4.11.0-202612021058**（versionCode 29936338，4326404 字节；含只读钮 + 暂停 / 继续 + 写作页入书卡去快捷入口；
+  手机端更新源 APK **v4.11.0-202612021316**（versionCode 29936476，4324632 字节；含只读钮 + 暂停 / 继续 + 写作页入书卡去快捷入口、删入书卡建议钮、删阅读页章末改章条；
   v4.10.0 含移除 GLM + 长期记忆阶段一 + 写作链路简化；v4.8.0 含首页重设计 + 底部导航 + 范文功能重做）。
   `SCHEMA_VERSION` 现为 6（迁移 5→6 加了 `chapter_versions.title` / `summary`，但 2026-12-02 已去掉整套改稿留底、不再写入，表成死表、已有 17 行保留，清不清等作者对 12-01 被改 6 章的决定；阶段三 4→5 的升级前快照 `backup-pre-migrate-20261201-120808.db` 已确认存在）。
   两本书现为 **7 章 / 1 章**（第 7 章是作者 12-01 夜里自己写的）、各绑 2 本范文。
-  用户若仍停在 4.7.0，需用浏览器打开 `http://100.100.62.8:3910/api/mobile/apk?vc=29936338` 安装（见「待用户真机验收」）。
+  用户若仍停在 4.7.0，需用浏览器打开 `http://100.100.62.8:3910/api/mobile/apk?vc=29936476` 安装（见「待用户真机验收」）。
 - **判断生产是否落后：比对 `/api/health` 的 `build.sourceHash` 与
   `node scripts/build-info.mjs --print`**（`npm run apk` 会自动 deploy，有任务在跑时拒绝重启）。
 - **在主 checkout 跑过 `npm test` / `npm run verify` 之后要记得部署**：两者都会重新 build、改写
@@ -95,6 +95,7 @@
   第 2 段交稿后（28 秒）停下、无半截章，续跑后已收正文原样入书、只入书一章、梗概照常更新；聊天任务能停能续；已结束任务暂停返回 400「任务已结束，无法暂停」；日志无异常。
 
 - **改章题并入 `revise_chapter` + 去掉改稿留底**（合并 `a715650`，只改主进程、电脑端已部署、不出 APK）：`revise_chapter` 加可选 `title`（只给 title = 纯改章题，正文 / 纪要 / 字数不动、无效章题拒、同名 ok「章题没变」、可与 edits / brief / instruction 同用）；去掉整套改稿留底（`store` 不再写 `chapter_versions`，删 `chapter:listVersions` / `chapter:restoreVersion` 契约通道，表成死表）。提交链 `2386e18 refactor(agent)` / `a2e25a6 test(smoke)` / `aee5786 docs`。真实 DeepSeek 确认：把第一章「半块铜」改成「潮汐灯塔·上」，章题变、正文 / 纪要 / 字数逐字不变。
+- **删入书卡建议钮 + 阅读页章末改章条**（合并 `414b42f`，手机端 + 主进程、随 APK 重新出包上线）：入书卡建议钮（`recap.quickActions` → `DoneCards.SuggestionChips`）与阅读页章末改章条（`QuickActionsBar`）删除，服务端 quickActions 参数与 `QUICK_ACTIONS` 常量删除，改章只剩聊天委托导演一条路。提交链 `7e298b9 refactor(agent)` / `a391ab8 refactor(mobile)` / `2958a90 test(smoke)` / `56bdf07 docs`。本轮全是 refactor/test/docs 提交 → semver 停在 4.11.0、无新 tag，但 APK 是新 build（versionCode 29936476、versionName 4.11.0-202612021316）。
 
 ### 2026-12-01 这一轮（只改主进程，电脑端已部署、不出 APK）
 
@@ -254,8 +255,6 @@
 ## 等作者决定
 
 - 开机自启要不要开（建议先改成后台静默启动再开，见「事件记录（2026-12-02）」）。
-- 入书卡建议钮（`recap.quickActions` → `DoneCards.SuggestionChips`）去留：现为只读开着时整组不显示；推荐改成把建议发成一条聊天消息。
-- 阅读页章末改章条（`QuickActionsBar`，一键起改章任务、不走聊天、不受只读约束）要不要删。
 - 12-01 夜里被改的 6 章（第 2–7 章，268 处）是否从中午备份单独取回（`backup-daily-20261201-111335.db.gz` / `backup-pre-migrate-20261201-120808.db`）——
   **动正式数据，等用户点头**；若决定不恢复，`chapter_versions` 死表（17 行，含《圣女》《圣女·口承污》两章原文）可一并清空。
 - 「聊天里随口让它审计不做巩固」（手动「跑一次全书审计」才做巩固）的口径是否合适。
