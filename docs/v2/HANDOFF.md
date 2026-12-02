@@ -1,5 +1,30 @@
 # 任务交接板
 
+## 进行中：改章题工具（2026-12-02 立项）
+
+- 依据（用户原话）：「发现没有修改章节名的工具，看看能不能整合一下或新增」
+- 现状：导演没有改章题的工具（章节只有 list_chapters / read_chapter / delete_last_chapter；`commit_chapter {title}` 只在写章流程里定章题），手机端与契约也没有改名入口
+- 开发线：分支 `feat/rename-chapter`（主会话开线，子代理实施；主会话负责验收、合并、出包）
+
+### 规格
+1. 新增导演工具 `rename_chapter {chapterId, title}`（`agent/tools.ts` 写类）：只改章题，正文 / 纪要不动
+2. 整合既有留底机制：走 store 的 `replaceChapter`（新增公开函数 `renameChapterTitle`），旧章题自动留底一条（原因「改名：《旧》→《新》」），可在章节旧版里恢复
+3. 章题清洗与校验复用 `writer.ts`：去书名号 / 引号与「第 N 章：」序号前缀；空、占位话（未定 / 待定…）、超 24 字一律 `ok:false` 并说明；与现名相同 → ok 但说明没改、不留底
+4. 只能改当前线有效章序列里的章（防 id 张冠李戴改到别的书 / 别的线）；被多条线共享的章在 data 与卡上注明「同时属于 N 条线，改名对各线生效」
+5. 只读模式：白名单外默认拦截（`READONLY_ALLOWED`），系统提示的拦截清单补上 `rename_chapter`
+6. 手机端只补 `labels.ts` 的 `TOOL_LABEL`（`rename_chapter` → 「改章题」）；不加契约通道、不加手动改名界面
+7. 冒烟：加进现有套件（队列式桩同步）——改名成功且正文 / 纪要 / 字数不变、留底一条且恢复后旧章题回来、无效章题被拒、同名不改、不在当前线的章被拒、只读聊天里被拦
+8. 文档：`AGENTS.md`（工具清单与只读拦截清单）、`DECISIONS.md` 加一条短记录
+
+### 铁律
+不 deploy / apk / start / dev；不碰 3910 与生产数据目录；不读密钥；不做真实模型调用；不 force push；不改 `providers.ts` / `config.ts` / `Settings.tsx` / `HANDOFF.md`；不改表结构、不迁移
+
+### 验证
+门禁 + `rm -rf dist && npm test` + 前端构建与 Tailwind 哨兵 + 临时服务（端口 ≥3990）+ 本机桩行为抽查
+
+### 下一步
+子代理完成 → 验收 → 主 checkout `git merge --no-ff feat/rename-chapter` → `npm run verify` → 真实模型确认（聊天里让导演改章题）→ `npm run apk`（手机端 labels 有改动 → 出包，预期 v4.12.0）→ 推送分支与 tag → 核对 → HANDOFF 清回空闲 → 汇报
+
 ## 当前状态：空闲（2026-12-02）
 
 - 只读模式 + 暂停 / 继续 + 撤销聊天改稿点名闸**全部收线**：已合并、push，随 APK v4.11.0 上线（电脑端已部署）。现等用户新需求；
