@@ -15,14 +15,12 @@ export default function JobCard({
   job,
   step,
   chaptersById,
-  refresh,
-  refreshAll
+  refresh
 }: {
   job: Job
   step: string
   chaptersById: Map<string, { id: string; orderNo: number; title: string; wordCount: number }>
   refresh: () => void
-  refreshAll: () => void
 }) {
   const [busy, setBusy] = useState(false)
   const [dismissed, setDismissed] = useState(false)
@@ -50,8 +48,7 @@ export default function JobCard({
     }
     return <StaticBubble text="正在拟本章计划…" />
   }
-  if (step === 'chapter')
-    return <ChapterDoneCard job={job} chaptersById={chaptersById} refresh={refreshAll} />
+  if (step === 'chapter') return <ChapterDoneCard job={job} chaptersById={chaptersById} />
   if (step === 'revised') return <RevisedCard job={job} />
   if (step === 'report') {
     return job.payload.report ? (
