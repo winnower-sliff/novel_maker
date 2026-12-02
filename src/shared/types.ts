@@ -476,7 +476,15 @@ export type JobKind =
   | 'audit'
   | 'diagnose'
   | 'chat'
-export type JobState = 'queued' | 'running' | 'waiting_user' | 'done' | 'failed' | 'cancelled'
+/** paused = 作者按下暂停后任务在安全点停下（续跑状态在 payload.resume）；其余状态见各执行器 */
+export type JobState =
+  | 'queued'
+  | 'running'
+  | 'waiting_user'
+  | 'paused'
+  | 'done'
+  | 'failed'
+  | 'cancelled'
 /** 写章五步：提案→章级大纲→分镜→正文→自检收尾（W3/W6）；revise 复用 draft/selfcheck/finalize */
 export type JobStep =
   | 'proposal'
@@ -575,10 +583,117 @@ export interface JobPayload {
   reviewChapterId?: string
   /** diagnose 启动参数 */
   question?: string
+  /** 只读任务（作者开着「只读」发的聊天）：导演只能查与说，写工具与意图工具一律拦下 */
+  readOnly?: boolean
   /** chat 任务的完整回复 */
   answer?: string
   /** review/audit/diagnose 产物（结构化报告） */
   report?: AgentReport
+  /**
+   * 暂停时的续跑状态（对话历史 / 已查资料 / 当前草稿 / 子智能体进度）：只在 paused 时有意义，
+   * 继续时原样恢复、跑完即清。可能很大（几十到几百 KB），列表类接口不带它
+   */
+  resume?: AgentLoopState
+}
+
+// ── agent 循环的续跑状态（任务暂停时存进 payload，继续时原样恢复；纯数据） ─────
+
+/** 回执里的一条线索（人物状态 / 伏笔 / 设定），evidence 是核对过的草稿原句 */
+export type ReceiptItem = Record<string, unknown>
+export type ReceiptList = 'characters' | 'foreshadows' | 'settings'
+
+/** 回执：写手交稿时给主智能体的结构化小结 */
+export interface WriterReceipt {
+  /** 本章纪要（100-200 字；写手没给则为空串） */
+  summary: string
+  /** 写手拟的章题（清洗后合格才有；没给或不合格为空串） */
+  title: string
+  characters: ReceiptItem[]
+  foreshadows: ReceiptItem[]
+  settings: ReceiptItem[]
+  /** 原句对不上草稿而被丢弃的线索（标出来，免得主智能体照抄） */
+  rejected: Array<{ list: ReceiptList; name: string; reason: string }>
+  /** 写手没交回执 / 没走交稿工具时的说明；正常交稿为空串 */
+  note: string
+}
+
+/** 写手交稿主持的状态：正文只在内存里，暂停是它唯一落盘的时机 */
+export interface WriterSessionState {
+  content: string
+  report: LintReport | null
+  /** 草稿在上次自检之后又改过 */
+  stale: boolean
+  returns: number
+  /** 自检刚退回过、写手还没改：改完或再交一次（哪怕是空段）时系统自动复检 */
+  awaitingRecheck: boolean
+  receipt: WriterReceipt | null
+}
+
+export interface PendingToolUse {
+  id: string
+  name: string
+  input: Record<string, unknown>
+}
+
+/**
+ * 暂停时正执行到一半的一批工具调用（模型一次回了多个）：
+ * 已执行完的留在 results，没开始的留在 remaining；续跑时合起来回灌给模型
+ */
+export interface PendingTools {
+  results: ContentBlock[]
+  /** 已开始、还没执行完的那个（只会是派子智能体的工具）：续跑时先把它做完 */
+  current?: PendingToolUse & { sub?: SubagentState }
+  remaining: PendingToolUse[]
+}
+
+/** 子智能体（调查员 / 写手）被暂停时的续跑状态：提示原样保存（续跑不重新组装），加子循环状态与写手的交稿状态 */
+export interface SubagentState {
+  kind: 'research' | 'write'
+  task: string
+  system: string
+  slot: ModelSlot
+  maxTokens?: number
+  loop: AgentLoopState
+  writer?: {
+    lineId: string
+    /** 整章重写（新章是 false） */
+    rewriting: boolean
+    /** 重写的原章 id（接缝参考按它算） */
+    originalId?: string
+    /** 0 = 不查字数（重写） */
+    targetWords: number
+    session: WriterSessionState
+  }
+}
+
+/** agent 循环的可序列化快照：暂停时由循环写出，继续时喂回同一个循环 */
+export interface AgentLoopState {
+  /** 对话全文（含 tool_use / tool_result 块与思考链）：模型看到的就是这些 */
+  messages: ChatMessage[]
+  /** history 的长度：上下文压缩时的头部边界 */
+  historyLen: number
+  /** 并入 task 消息尾部的历次〔前情工作纪要〕 */
+  taskNote: string
+  /** 下一个该跑的轮次下标（= 已跑过的轮数）；总轮数上限跨暂停累计 */
+  turn: number
+  counters: {
+    truncNudges: number
+    emptyNudges: number
+    promiseNudges: number
+    /** 同一工具连续被截断的次数 */
+    truncatedStreak: Array<[string, number]>
+  }
+  /** 写章会话内暂存的最近一稿（commit_chapter / read_last_draft 用） */
+  lastDraft: {
+    title: string
+    brief: string
+    content: string
+    report: LintReport
+    receipt: WriterReceipt
+  } | null
+  chaptersCommitted: number
+  finishText: string
+  pending?: PendingTools
 }
 
 /** 子代理审读报告（review 七维 / audit 漂移+空转+连续性 / diagnose 问答） */

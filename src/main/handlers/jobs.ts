@@ -4,6 +4,8 @@ import {
   getJobById,
   listJobBriefs,
   listJobsFor,
+  pauseJob,
+  resumeJob,
   retryJob,
   startAudit,
   startChat,
@@ -27,6 +29,8 @@ type Domain = Pick<
   | 'job:startDiagnose'
   | 'job:retry'
   | 'job:cancel'
+  | 'job:pause'
+  | 'job:resume'
   | 'job:get'
   | 'job:list'
   | 'job:listBriefs'
@@ -39,10 +43,12 @@ export const jobHandlers: Domain = {
     startRevise(chapterId, instruction, segment),
   'job:startReview': (_ctx, [chapterId]) => startReview(chapterId),
   'job:startAudit': (_ctx, [bookId]) => startAudit(bookId),
-  'job:startChat': (_ctx, [bookId, text]) => startChat(bookId, text),
+  'job:startChat': (_ctx, [bookId, text, readOnly]) => startChat(bookId, text, readOnly),
   'job:startDiagnose': (_ctx, [bookId, question]) => startDiagnose(bookId, question),
   'job:retry': (_ctx, [jobId]) => retryJob(jobId),
   'job:cancel': (_ctx, [jobId]) => cancelJob(jobId),
+  'job:pause': (_ctx, [jobId]) => pauseJob(jobId),
+  'job:resume': (_ctx, [jobId]) => resumeJob(jobId),
   'job:get': (_ctx, [jobId]) => getJobById(jobId),
   'job:list': (_ctx, [bookId]) => listJobsFor(bookId),
   'job:listBriefs': (_ctx, [bookId]) => listJobBriefs(bookId)

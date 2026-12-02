@@ -4,20 +4,18 @@ import { useBackHandler } from '../lib/backHandler'
 import { toastError } from '../lib/toastStore'
 
 /**
- * 章末快捷改章条：固定通用钮 + agent 本章动态建议钮（recap.quickActions）+ 自由输入。
- * 点任意钮 → job.startRevise(chapterId, instruction)。
+ * 阅读页章末的快捷改章条：固定通用钮 + 自由输入。点任意钮 → job.startRevise(chapterId, instruction)。
  * 固定五钮（更狠/更柔/加长/缩短/重写）的指令都是整章改动，会盖掉现有内容：先行内确认再执行。
- * 动态建议钮与自由输入默认是局部修改，不拦。
+ * 自由输入默认是局部修改，不拦。
+ * 写作页的入书卡不再用它（2026-12-02 用户决策：写作页的任务触发快捷入口全删，只留模型给的建议钮）。
  * dark：落在深色页面上时用（阅读页夜间主题），换成深色底的写法。
  */
 export default function QuickActionsBar({
   chapterId,
-  quickActions,
   refresh,
   dark = false
 }: {
   chapterId: string | null
-  quickActions?: Array<{ label: string; instruction: string }>
   refresh: () => void
   dark?: boolean
 }) {
@@ -85,17 +83,6 @@ export default function QuickActionsBar({
               disabled={busy || !chapterId}
               className={`min-h-10 -my-1.5 rounded-full border px-3 py-1.5 text-xs disabled:opacity-40 ${tone('border-orange-200 active:border-orange-700', 'border-stone-600 active:border-orange-400')}`}
               onClick={() => setPending(a)}
-            >
-              {a.label}
-            </button>
-          ))}
-          {(quickActions ?? []).map((a) => (
-            <button
-              key={a.label}
-              type="button"
-              disabled={busy}
-              className={`min-h-10 -my-1.5 rounded-full border px-3 py-1.5 text-xs disabled:opacity-40 ${tone('border-orange-300 bg-orange-100 text-orange-800 active:border-orange-600', 'border-orange-900/80 bg-orange-950/40 text-orange-300 active:border-orange-500')}`}
-              onClick={() => void revise(a.instruction)}
             >
               {a.label}
             </button>

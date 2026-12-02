@@ -1,6 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { qk, useBook, useJobBriefs, useJobFlow, useMessages } from '../lib/queries'
+import { useReadOnlyStore } from '../lib/readonlyStore'
 import { useUiStore } from '../lib/uiStore'
 import InputBar from './write/InputBar'
 import { MessageRow } from './write/MessageRow'
@@ -31,7 +32,8 @@ export default function Write() {
     const id = `pend-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
     setPending((l) => [...l, { id, text, at: Date.now() }])
     try {
-      await window.api.job.startChat(bookId, text)
+      // 模式随消息：按点发送那一刻的开关带上 readOnly，之后怎么切都不影响这条任务
+      await window.api.job.startChat(bookId, text, useReadOnlyStore.getState().readOnly)
       // 等 messages 拉取完成再撤气泡，避免真实行还没上墙就闪空
       await qc.invalidateQueries({ queryKey: qk.messages(bookId) })
       await qc.invalidateQueries({ queryKey: qk.jobs(bookId) })
