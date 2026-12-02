@@ -1327,11 +1327,12 @@ ${rows}
         // 「第 N 章」按本线有效章序列的位置计（分叉线里章序号从 1 重排，orderNo 不可比）；
         // 带上章节 id：沉淀时 save_card / save_foreshadow 的证据要指向这一章
         const position = store.effectiveChapters(line.id).length
-        const titleNote = wanted
-          ? `你传的章题「${wanted.slice(0, 30)}」是占位说法，没采用，沿用草稿章题《${title}》。`
-          : title === '未命名'
-            ? '章题还没有，这一章按「未命名」入书了。'
-            : ''
+        const titleNote =
+          wanted && !override
+            ? `你传的章题「${wanted.slice(0, 30)}」是占位说法，没采用，沿用草稿章题《${title}》。`
+            : title === '未命名'
+              ? '章题还没有，这一章按「未命名」入书了。'
+              : ''
         return {
           ok: true,
           summary: `《${chapter.title}》已入书`,
