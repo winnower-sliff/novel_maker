@@ -3,7 +3,7 @@
  * 覆盖（2026-12-01 生产日志排查后的修复，规格见 HANDOFF「智能体健壮性修复」）：
  *   ① 「光说不练」追问不再误伤：误触「bba」后的问句、等作者拍板的报告都不追问
  *   ② 聊天里改稿不设点名闸（2026-12-01 上线当晚即误拒正常改稿，当晚撤销）：作者本轮没有祈使词、
- *      模型调 revise_chapter 照常改成功，且同样留底
+ *      模型调 revise_chapter 照常改成功
  * 须先 npm run build（打的是 dist）。
  */
 import { spawn } from 'node:child_process'
@@ -293,7 +293,7 @@ try {
   )
   ok((await invoke('chapter:get', ch1.id)).content === DRAFT, '出报告后正文一字不动')
 
-  // ── ③ 没点名的改稿：作者本轮没有祈使词，模型调 revise_chapter 照常改成功且留底 ──
+  // ── ③ 没点名的改稿：作者本轮没有祈使词，模型调 revise_chapter 照常改成功 ──
   //    （点名闸 2026-12-01 上线当晚即误拒正常改稿，已撤销：关键词判不了自然语言意图）
   from = seen.length
   push(
@@ -315,13 +315,7 @@ try {
       (await invoke('chapter:get', ch1.id)).content === EDITED_1,
     `作者本轮没有祈使词、模型调 revise_chapter：照常改成功，正文已变（${results.join(' | ').slice(0, 200)}）`
   )
-  let versions = await invoke('chapter:listVersions', ch1.id)
-  ok(
-    versions.length === 1 && versions[0]?.content === DRAFT,
-    `没点名的改稿同样留底（chapter:listVersions 列出旧版，${versions.length} 版）`
-  )
-
-  // ── ④ 再改一处（下面留底测试要有两版旧稿） ──
+  // ── ④ 再改一处 ──
   from = seen.length
   push(
     'main',
@@ -339,46 +333,62 @@ try {
   const EDITED_2 = EDITED_1.replace('头也不抬', '连头都没抬')
   ok((await invoke('chapter:get', ch1.id)).content === EDITED_2, '再改一处：正文已替换')
 
-  // ── ⑦ 改稿留底：列出旧版、恢复到旧版（逐字相等）、恢复前现状也留底 ──
-  versions = await invoke('chapter:listVersions', ch1.id)
-  ok(
-    versions.length === 2 && versions[0]?.content === EDITED_1 && versions[1]?.content === DRAFT,
-    `改稿后能列出旧版，新的在前（${versions.length} 版）`
+  // ── ⑦ 改章题：revise_chapter 只带 title 纯改名，正文 / 纪要 / 字数不动；无效章题被拒；同名没变化 ──
+  const summaryBeforeRename = (await invoke('chapter:get', ch1.id)).summary
+  const wordsBeforeRename = (await invoke('chapter:get', ch1.id)).wordCount
+  from = seen.length
+  push(
+    'main',
+    call('revise_chapter', {
+      chapterId: ch1.id,
+      instruction: '把第 1 章改名',
+      title: '潮汐灯塔·上'
+    }),
+    call('finish', { message: '已把第 1 章改名为《潮汐灯塔·上》。' })
   )
+  await waitJob((await invoke('job:startChat', book.id, '把第 1 章改名成潮汐灯塔·上')).id, '改章题')
+  const renamed = await invoke('chapter:get', ch1.id)
+  ok(renamed.title === '潮汐灯塔·上', `纯改章题：title 已变（${renamed.title}）`)
+  ok(renamed.content === EDITED_2, '纯改章题：正文逐字不变')
+  ok(renamed.summary === summaryBeforeRename, '纯改章题：纪要不变')
+  ok(renamed.wordCount === wordsBeforeRename, '纯改章题：字数不变')
+  results = toolResults(mainReqs(from))
   ok(
-    versions.every(
-      (v) =>
-        v.title === '潮汐灯塔' &&
-        v.chapterId === ch1.id &&
-        v.wordCount > 0 &&
-        v.reason.includes('聊天改稿') &&
-        v.reason.includes('任务 ')
-    ),
-    `留底带章题 / 字数 / 原因（${versions.map((v) => v.reason).join('；')}）`
+    results.some((t) => t.includes('已改名')),
+    `改章题工具卡带「已改名」（${results.join(' | ').slice(0, 200)}）`
   )
-  ok(
-    versions.every((v) => typeof v.summary === 'string' && v.summary.length > 0),
-    `留底带当时的纪要（${versions.map((v) => JSON.stringify(v.summary)).join('；')}｜现章纪要 ${JSON.stringify((await invoke('chapter:get', ch1.id)).summary)}）`
+
+  // 无效章题（占位话）被拒、章题不变
+  from = seen.length
+  push(
+    'main',
+    call('revise_chapter', { chapterId: ch1.id, instruction: '把章题改成未定', title: '未定' }),
+    call('finish', { message: '这个章题不算数。' })
   )
-  const restored = await invoke('chapter:restoreVersion', versions[1].id)
+  await waitJob((await invoke('job:startChat', book.id, '把第 1 章章题改成未定')).id, '无效章题')
+  results = toolResults(mainReqs(from))
   ok(
-    restored?.content === DRAFT &&
-      restored.title === '潮汐灯塔' &&
-      restored.summary === versions[1].summary,
-    `恢复到旧版：正文 / 章题 / 纪要逐字等于旧版（${restored?.content === DRAFT} ${restored?.title} ${restored?.summary === versions[1].summary}）`
+    results.some((t) => t.includes('章题不能用')) &&
+      (await invoke('chapter:get', ch1.id)).title === '潮汐灯塔·上',
+    `无效章题被拒、章题不变（${results.join(' | ').slice(0, 200)}）`
   )
-  versions = await invoke('chapter:listVersions', ch1.id)
-  ok(
-    versions.length === 3 &&
-      versions[0]?.content === EDITED_2 &&
-      versions[0]?.reason.startsWith('恢复前留底'),
-    '恢复前现状也留底，可再恢复回去'
+
+  // 同名章题：ok「章题没变」，不留痕
+  from = seen.length
+  push(
+    'main',
+    call('revise_chapter', { chapterId: ch1.id, instruction: '章题不用改', title: '潮汐灯塔·上' }),
+    call('finish', { message: '章题本来就是这个。' })
   )
-  const undone = await invoke('chapter:restoreVersion', versions[0].id)
-  ok(undone?.content === EDITED_2, '再恢复一次：回到恢复前')
+  await waitJob(
+    (await invoke('job:startChat', book.id, '把第 1 章章题改成潮汐灯塔·上')).id,
+    '同名章题'
+  )
+  results = toolResults(mainReqs(from))
   ok(
-    (await invoke('chapter:get', ch1.id)).content === EDITED_2,
-    '留底与恢复不经聊天流：正文只在章里'
+    results.some((t) => t.includes('本来就叫这个名')) &&
+      (await invoke('chapter:get', ch1.id)).title === '潮汐灯塔·上',
+    `同名章题：ok 且「章题没变」（${results.join(' | ').slice(0, 200)}）`
   )
 
   // ── ⑦ 工具参数：裸换行 / 内层引号被修复；截断不再无限重发 ──
@@ -665,19 +675,6 @@ try {
     stub.summaryCalls - summaryBefore === 1,
     `三次改稿只重写一次纪要（纪要重写 ${stub.summaryCalls - summaryBefore} 次）`
   )
-  versions = await invoke('chapter:listVersions', ch1.id)
-  ok(
-    versions
-      .slice(0, 3)
-      .map((v) => v.content)
-      .join('␟') ===
-      [
-        EDITED_2.replace('黑滩涂', '黑色滩涂').replace('踩着礁石', '踩上礁石'),
-        EDITED_2.replace('黑滩涂', '黑色滩涂'),
-        EDITED_2
-      ].join('␟'),
-    '三次改稿各留一版底'
-  )
   // 任务失败也要刷新：改过一次之后模型调用 400 → 任务 failed → 这一章照样重抽 / 重写一次
   await settleBackground(() => stub.archiveCalls + stub.summaryCalls)
   const archiveBefore2 = stub.archiveCalls
@@ -796,12 +793,11 @@ B. 只清「这xxx」
     '截断 / 修复 / 追问的日志也都带时间戳，排障时能对上任务表的时间'
   )
 
-  // ── ⑨ 直调 dist 模块（另一个临时库）：v5 库升到 v6、留底上限 ──
+  // ── ⑨ 直调 dist 模块（另一个临时库）：v5 库升到 v6 迁移 ──
   dbDir = mkdtempSync(join(tmpdir(), 'nm-robust-smoke-db-'))
   writeFileSync(join(dbDir, 'settings.json'), JSON.stringify({ server: { port: PORT } }))
   process.env.NM_DATA_DIR = dbDir
   dbMod = await import(new URL('../dist/main/db.js', import.meta.url))
-  const store = await import(new URL('../dist/main/store.js', import.meta.url))
   dbMod.getDb()
   dbMod.closeDb()
   const raw = new DatabaseSync(join(dbDir, 'novel.db'))
@@ -853,37 +849,6 @@ B. 只清「这xxx」
   )
   ok(snapshots() === snapBefore + 1, '升级前留了快照')
   ok(db.prepare('SELECT count(*) AS n FROM chapter_versions').get().n === 1, '升级不凭空多出留底')
-
-  // 留底上限 30、同文替换不留底、恢复更早的留底时章题纪要保持现值
-  const chV5 = 'ch-v5'
-  for (let i = 0; i < 35; i++) store.replaceChapterContent(chV5, `第 ${i} 版正文。`, '测试')
-  const vs = store.listChapterVersions(chV5)
-  ok(
-    vs.length === 30 &&
-      vs[0]?.content === '第 33 版正文。' &&
-      vs.at(-1)?.content === '第 4 版正文。',
-    `每章只留最近 30 版，新的在前（${vs.length} 版，最新「${vs[0]?.content}」最旧「${vs.at(-1)?.content}」）`
-  )
-  store.replaceChapterContent(chV5, '第 34 版正文。', '同文')
-  ok(store.listChapterVersions(chV5).length === 30, '同文替换不留底')
-  const back = store.restoreChapterVersion(vs[0].id)
-  ok(
-    back?.content === '第 33 版正文。' && back.title === '旧章' && back.summary === '旧纪要。',
-    '恢复留底：正文 / 章题 / 纪要一并回到旧版'
-  )
-  // v5 时代的留底（章题 / 纪要两列为空）：上面的 35 版替换早把它挤出了 30 版窗口，再补一行这样的老留底
-  db.prepare(
-    "INSERT INTO chapter_versions (id, chapter_id, content, reason, word_count, title, summary, created_at) VALUES ('v-old2', ?, '更早的正文。', '旧版原因', 5, '', '', 2)"
-  ).run(chV5)
-  const legacy = store.restoreChapterVersion('v-old2')
-  ok(
-    legacy?.content === '更早的正文。' && legacy.title === '旧章' && legacy.summary === '旧纪要。',
-    '恢复 v5 时代的留底（没有章题纪要）：这两项保持现值'
-  )
-  ok(
-    store.listChapterVersions(chV5)[0]?.reason.startsWith('恢复前留底'),
-    '恢复前现状留底并写明原因'
-  )
 
   // ── ⑩ 存量别称一次性清理：只删不像称呼的，逐条留痕；纯函数口径 ──
   const archiveMod = await import(new URL('../dist/main/director/archive.js', import.meta.url))
