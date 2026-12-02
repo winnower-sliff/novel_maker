@@ -41,6 +41,7 @@ import {
   briefTooLong,
   cleanChapterTitle,
   createWriter,
+  explicitChapterTitle,
   isPlaceholderTitle,
   receiptData,
   receiptSummary,
@@ -191,7 +192,7 @@ export function interceptorDefs(mode: 'chapter' | 'free'): ToolDef[] {
     {
       name: 'revise_chapter',
       description:
-        '改已有章，替换旧版（旧版自动留底，可列出与恢复）。默认局部替换：先 read_chapter 读原文，把要改处直接给 edits（find=原文逐字引文，replace=改后文本，空串=删除；未点名处一字不动）。作者明确要求推倒重写时传 brief（整章重写的修改要求），由写作子智能体重写。只给 instruction 时由模型出改稿方案兜底，命中率不如自己给 edits。',
+        '改已有章。默认局部替换：先 read_chapter 读原文，把要改处直接给 edits（find=原文逐字引文，replace=改后文本，空串=删除；未点名处一字不动）。作者明确要求推倒重写时传 brief（整章重写的修改要求），由写作子智能体重写。只改章题时传 title（书名号和「第 N 章」序号会自动去掉；可与 edits / brief 同用，只给 title 就是纯改章题、正文不动）。只给 instruction 时由模型出改稿方案兜底，命中率不如自己给 edits。',
       input_schema: {
         type: 'object',
         properties: {
@@ -218,6 +219,11 @@ export function interceptorDefs(mode: 'chapter' | 'free'): ToolDef[] {
           brief: {
             type: 'string',
             description: '整章重写时传：给写作子智能体的修改要求（与 edits 二选一）'
+          },
+          title: {
+            type: 'string',
+            description:
+              '改章题（标题）。只给 title（或 title + instruction、但没有 edits / brief）就是纯改章题：正文、纪要、字数都不动。书名号和「第 N 章」序号会自动去掉；空、占位话（未定 / 由写手拟题）、超过 24 字会被拒。要同时改正文，配合 edits 或 brief 一起给。'
           },
           segment: { type: 'string', description: '可选：只给 instruction 时，限定只改这段原文' }
         },
@@ -1352,13 +1358,31 @@ ${rows}
         if (!chapter) return { ok: false, summary: '章节不存在', data: `章节 ${chapterId} 不存在` }
         const instruction = String(input.instruction ?? '')
         const b = store.getBook(bookId) ?? book
+        // ── 章题（独立于正文改动）：只给 title（或 title + instruction、但没有 edits / brief）就是纯改章题 ──
+        const rawTitle: unknown = input.title
+        let renamedTitle: string | null = null
+        if (rawTitle !== undefined && rawTitle !== null) {
+          const want = explicitChapterTitle(rawTitle)
+          if (want === null) {
+            return {
+              ok: false,
+              summary: '章题不能用',
+              data: '新章题不能用（空、占位话如「未定 / 由写手拟题」，或超过 24 字）。给一个真正的章题，或去掉 title 只改正文。'
+            }
+          }
+          if (want !== chapter.title) {
+            store.renameChapterTitle(chapterId, want)
+            renamedTitle = want
+          }
+        }
+        const renameSuffix = renamedTitle
+          ? `\n章题也已从《${chapter.title}》改为《${renamedTitle}》。`
+          : ''
         const noHit = (): ToolResult => ({
           ok: false,
           summary: '改稿未命中原文',
-          data: '修改定位失败：find 引文在原文中找不到，请重新引用原文逐字片段。'
+          data: `修改定位失败：find 引文在原文中找不到，请重新引用原文逐字片段。${renameSuffix}`
         })
-        /** 局部替换 / 改稿方案落到章上：自检只报告不入闸（字数类指令天然会偏离目标字数）；替换前旧版留底 */
-        const reviseReason = `${mode === 'free' ? '聊天' : '写章任务'}改稿（任务 ${jobId}）`
         /** 改稿后的后台刷新：纪要重写 + 梗概合并、事件时间线重抽（fire-and-forget，失败只记日志）；jobs 层注入了去抖就交给它 */
         const noteRevised = (): void => {
           if (opts.onChapterRevised) opts.onChapterRevised(chapterId)
@@ -1371,7 +1395,7 @@ ${rows}
           const clean = stripHtmlComments(applied.next)
           const report = lintChapter(clean, { bannedWords: b.negativeWords })
           throwIfAborted()
-          store.replaceChapterContent(chapterId, clean, reviseReason)
+          store.replaceChapterContent(chapterId, clean)
           noteRevised()
           const missed = applied.total - applied.applied
           return {
@@ -1385,13 +1409,38 @@ ${rows}
                       ? `（引文在全文重复出现，共改动 ${applied.hits} 处）`
                       : ''
                   }${missed > 0 ? `；${missed} 处引文未在原文中找到` : ''}`
-            }并替换，本章纪要与前情梗概会在后台按新正文刷新。lint：${lintNote(report)}`
+            }并替换，本章纪要与前情梗概会在后台按新正文刷新。lint：${lintNote(report)}${renameSuffix}`
           }
         }
         // 三条路径：edits 直改 → brief 整章重写（派写手）→ 只给 instruction 时由模型出改稿方案兜底
         const rawEdits: unknown = input.edits
-        if (Array.isArray(rawEdits) && rawEdits.length) {
-          // 逐条校验后才落章：缺 replace 的半截 edit 若按「删除」应用，等于悄悄删正文（旧版虽有留底，也不该这样误删）
+        const hasEdits = Array.isArray(rawEdits) && rawEdits.length
+        const brief = typeof input.brief === 'string' ? input.brief.trim() : ''
+
+        // 纯改章题：给了 title 且没有 edits / brief（instruction 视为对改名的说明）
+        if (rawTitle !== undefined && rawTitle !== null && !hasEdits && !brief) {
+          if (renamedTitle === null) {
+            return {
+              ok: true,
+              summary: '章题没变',
+              data: `《${chapter.title}》本来就叫这个名，没有改动。`
+            }
+          }
+          const idx = store.effectiveChapters(chapter.lineId).findIndex((c) => c.id === chapterId)
+          const shared = store
+            .listLines(bookId)
+            .filter((l) => store.effectiveChapters(l.id).some((c) => c.id === chapterId)).length
+          return {
+            ok: true,
+            summary: `《${chapter.title}》改名为《${renamedTitle}》`,
+            data: `已改名：第 ${idx + 1} 章《${chapter.title}》→《${renamedTitle}》。正文与纪要没动。${
+              shared > 1 ? `这一章同时属于 ${shared} 条线，改名对各线生效。` : ''
+            }`
+          }
+        }
+
+        if (hasEdits) {
+          // 逐条校验后才落章：缺 replace 的半截 edit 若按「删除」应用，等于悄悄删正文
           const edits: Array<{ find: string; replace: string }> = []
           for (const e of rawEdits) {
             const find = (e as { find?: unknown } | null)?.find
@@ -1414,7 +1463,6 @@ ${rows}
           const applied = applyRevisePlan(chapter.content, { edits })
           return 'noHit' in applied ? noHit() : apply(applied)
         }
-        const brief = typeof input.brief === 'string' ? input.brief.trim() : ''
         if (brief) {
           const tooLong = briefTooLong(brief)
           if (tooLong) return { ok: false, summary: '重写要求不合格', data: tooLong }
@@ -1463,12 +1511,12 @@ ${rows}
           }
           const clean = stripHtmlComments(outcome.content)
           throwIfAborted()
-          store.replaceChapterContent(chapterId, clean, reviseReason)
+          store.replaceChapterContent(chapterId, clean)
           noteRevised()
           return {
             ok: true,
             summary: `重写《${chapter.title}》`,
-            data: `《${chapter.title}》已按「${briefOf(instruction)}」整章重写并替换（${outcome.report.wordCount} 字，原章 ${chapter.wordCount} 字），本章纪要与前情梗概会在后台按新正文刷新。lint：${lintNote(outcome.report)}`,
+            data: `《${chapter.title}》已按「${briefOf(instruction)}」整章重写并替换（${outcome.report.wordCount} 字，原章 ${chapter.wordCount} 字），本章纪要与前情梗概会在后台按新正文刷新。lint：${lintNote(outcome.report)}${renameSuffix}`,
             card: `整章重写完成：现在 ${outcome.report.wordCount} 字（原章 ${chapter.wordCount} 字），本章纪要与前情梗概会在后台按新正文刷新。\n${outcome.card}`
           }
         }
