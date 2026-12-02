@@ -272,6 +272,9 @@ export const invokeContract = {
   },
   'job:retry': { args: z.tuple([z.string()]), ret: ret<Job>() },
   'job:cancel': { args: z.tuple([z.string()]), ret: ret<Job>() },
+  // 暂停：手头这一步做完在安全点停下（返回的仍是运行中的快照，paused 经 job:update 推送）；继续：重新排队、从停下处接着跑
+  'job:pause': { args: z.tuple([z.string()]), ret: ret<Job>() },
+  'job:resume': { args: z.tuple([z.string()]), ret: ret<Job>() },
   'job:get': { args: z.tuple([z.string()]), ret: ret<Job | null>() },
   'job:list': { args: z.tuple([z.string().optional()]), ret: ret<Job[]>() },
   'job:listBriefs': { args: z.tuple([z.string().optional()]), ret: ret<Job[]>() },
@@ -433,6 +436,8 @@ export interface Api {
     startChat: InvokeFn<'job:startChat'>
     retry: InvokeFn<'job:retry'>
     cancel: InvokeFn<'job:cancel'>
+    pause: InvokeFn<'job:pause'>
+    resume: InvokeFn<'job:resume'>
     get: InvokeFn<'job:get'>
     list: InvokeFn<'job:list'>
     listBriefs: InvokeFn<'job:listBriefs'>

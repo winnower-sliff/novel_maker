@@ -1564,10 +1564,13 @@ export function finishJob(id: string, patch: JobPatch): Job | null {
   return getJob(id)
 }
 
-/** 队列按先来后到取下一个（同毫秒入库的按落库顺序） */
+/**
+ * 队列按入队先后取下一个：按 updated_at 排——它只在「进入 queued」的那一刻变（新建 / 计划批准 / 重试 / 暂停后继续），
+ * 所以暂停后继续的任务排到队尾，而不是凭创建时间插到别人前面（同毫秒的按落库顺序）
+ */
 export function nextQueuedJob(): Job | null {
   const r = getDb()
-    .prepare(`SELECT * FROM jobs WHERE state = 'queued' ORDER BY created_at ASC, rowid ASC LIMIT 1`)
+    .prepare(`SELECT * FROM jobs WHERE state = 'queued' ORDER BY updated_at ASC, rowid ASC LIMIT 1`)
     .get()
   return r ? rowToJob(r) : null
 }

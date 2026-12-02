@@ -49,7 +49,7 @@ async function exitFail() {
   process.exit(1)
 }
 
-/** 未到终态的任务（queued/running/waiting_user）——重启会打断它们 */
+/** 未到终态的任务（queued/running/waiting_user）——重启会打断它们；暂停中的不受重启影响（续跑状态在库里），不算 */
 async function activeJobs(port) {
   try {
     const res = await fetch(`http://127.0.0.1:${port}/api/invoke/job:list`, {
@@ -59,7 +59,9 @@ async function activeJobs(port) {
       signal: AbortSignal.timeout(3000)
     })
     const body = await res.json()
-    return (body.result ?? []).filter((j) => !['done', 'failed', 'cancelled'].includes(j.state))
+    return (body.result ?? []).filter(
+      (j) => !['done', 'failed', 'cancelled', 'paused'].includes(j.state)
+    )
   } catch {
     return []
   }

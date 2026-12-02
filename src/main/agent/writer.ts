@@ -1,4 +1,14 @@
-import type { Book, Chapter, LintReport, ToolDef } from '../../shared/types.js'
+import type {
+  Book,
+  Chapter,
+  LintReport,
+  ReceiptItem,
+  ReceiptList,
+  SubagentState,
+  ToolDef,
+  WriterReceipt,
+  WriterSessionState
+} from '../../shared/types.js'
 import { StepError } from '../director/callJson.js'
 import { buildStoryBrief } from '../director/context.js'
 import { bookBasics, redlineBlock, styleBlock, wordListBlock } from '../director/prompts.js'
@@ -221,26 +231,6 @@ ${deliveryRules(Boolean(original))}`
 }
 
 // ── 回执 ─────────────────────────────────────────────────────────────────────
-
-/** 回执里的一条线索（人物状态 / 伏笔 / 设定），evidence 是核对过的草稿原句 */
-export type ReceiptItem = Record<string, unknown>
-
-/** 回执：写手交稿时给主智能体的结构化小结 */
-export interface WriterReceipt {
-  /** 本章纪要（100-200 字；写手没给则为空串） */
-  summary: string
-  /** 写手拟的章题（清洗后合格才有；没给或不合格为空串） */
-  title: string
-  characters: ReceiptItem[]
-  foreshadows: ReceiptItem[]
-  settings: ReceiptItem[]
-  /** 原句对不上草稿而被丢弃的线索（标出来，免得主智能体照抄） */
-  rejected: Array<{ list: ReceiptList; name: string; reason: string }>
-  /** 写手没交回执 / 没走交稿工具时的说明；正常交稿为空串 */
-  note: string
-}
-
-type ReceiptList = 'characters' | 'foreshadows' | 'settings'
 
 export interface WriterOutcome {
   ok: true
@@ -596,27 +586,43 @@ export interface WriterSession {
   settle: (childText: string) => WriterOutcome | { ok: false; summary: string; data: string }
   /** 草稿现有字数 */
   words: () => number
+  /** 暂停时导出交稿主持状态（随任务落库，继续时恢复） */
+  save: () => WriterSessionState
 }
 
-/** 写作子智能体的提示、工具与交稿主持。每次派写手新建一份，草稿只在内存里，不落库 */
+/** 写手续跑要用、提示以外的参数：交稿主持的自检与进度相位按它们算 */
+export interface WriterRestore {
+  task: string
+  system: string
+  rewriting: boolean
+  originalId?: string
+  targetWords: number
+  state: WriterSessionState
+}
+
+/**
+ * 写作子智能体的提示、工具与交稿主持。每次派写手新建一份，草稿只在内存里，不落库——
+ * 唯一的例外是暂停：正文与自检状态随任务落盘，继续时经 restore 原样接上
+ */
 export function createWriter(
   input: WriterInput & {
     signal?: AbortSignal
     onProgress?: (p: { phase: 'draft' | 'revise'; chars: number }) => void
-  }
+  },
+  restore?: WriterRestore
 ): WriterRun {
   const { book } = input
   // 整章重写：接缝参考按原章的前一章算（不一定是末章），进度报成「改章」
-  const rewriting = Boolean(input.original)
-  const targetWords = input.targetWords ?? book.targetWords
-  const prevTail = prevTailOf(input.lineId, input.original?.id)
-  let content = ''
-  let report: LintReport | null = null
-  let stale = false // 草稿在上次自检之后又改过
-  let returns = 0
+  const rewriting = restore?.rewriting ?? Boolean(input.original)
+  const targetWords = restore?.targetWords ?? input.targetWords ?? book.targetWords
+  const prevTail = prevTailOf(input.lineId, restore?.originalId ?? input.original?.id)
+  let content = restore?.state.content ?? ''
+  let report = restore?.state.report ?? null
+  let stale = restore?.state.stale ?? false // 草稿在上次自检之后又改过
+  let returns = restore?.state.returns ?? 0
   // 自检刚退回过、写手还没改：改完（revise_draft）或再交一次 submit_draft（哪怕是空段）时系统自动复检
-  let awaitingRecheck = false
-  let receipt: WriterReceipt | null = null
+  let awaitingRecheck = restore?.state.awaitingRecheck ?? false
+  let receipt = restore?.state.receipt ?? null
 
   const words = (): number => content.replace(/\s/g, '').length
   const progress = (): void =>
@@ -812,7 +818,8 @@ export function createWriter(
     }
   }
 
-  const prompt = buildWriterPrompt(input)
+  // 续跑沿用暂停时保存的提示：不重新组装——库里的东西中途可能变了，续跑要接着原来那一份写
+  const prompt = restore ? { user: restore.task, system: restore.system } : buildWriterPrompt(input)
   const tools = [
     ...toolDefs().filter((d) => WRITER_READ.has(d.name)),
     SUBMIT_DRAFT,
@@ -835,6 +842,7 @@ export function createWriter(
     phase: rewriting ? 'revise' : 'draft',
     session: {
       words,
+      save: () => ({ content, report, stale, returns, awaitingRecheck, receipt }),
       settle(childText) {
         let note = ''
         let cardNote = ''
@@ -892,4 +900,27 @@ export function createWriter(
       }
     }
   }
+}
+
+/**
+ * 暂停的写手续跑：按保存下来的提示与交稿状态重建。书取库里的最新值（自检按它现在的正负词算），
+ * 其余一律沿用暂停时的——提示、已收正文、退回次数、相位
+ */
+export function restoreWriter(
+  saved: NonNullable<SubagentState['writer']>,
+  task: string,
+  system: string,
+  book: Book
+): WriterRun {
+  return createWriter(
+    { book, lineId: saved.lineId, brief: '', targetWords: saved.targetWords },
+    {
+      task,
+      system,
+      rewriting: saved.rewriting,
+      originalId: saved.originalId,
+      targetWords: saved.targetWords,
+      state: saved.session
+    }
+  )
 }
