@@ -1,6 +1,6 @@
 import type { Chapter } from '@shared/types'
 import { useQuery } from '@tanstack/react-query'
-import { useEffect, useRef, useState } from 'react'
+import { type PointerEvent as ReactPointerEvent, useEffect, useRef, useState } from 'react'
 import { BottomSheet } from '../components/BottomSheet'
 import { ErrorBox } from '../components/ErrorBox'
 import { loadJson, saveJson } from '../lib/persist'
@@ -39,6 +39,8 @@ export default function Read() {
   const [segTarget, setSegTarget] = useState<string | null>(null)
   const [segText, setSegText] = useState('')
   const boxRef = useRef<HTMLDivElement>(null)
+  // 阅读进度条：top = 已滚比例，thumb = 可视区占内容比例（内容不足一屏时为 null）
+  const [scrollState, setScrollState] = useState<{ top: number; thumb: number } | null>(null)
   // 夜间主题：同一个开关（阅读主题）也管目录、字号面板、按钮与弹层的深浅两套类名
   const dark = theme === 'dark'
   const tone = (light: string, night: string) => (dark ? night : light)
@@ -121,6 +123,34 @@ export default function Read() {
     if (shownId) boxRef.current?.closest('main')?.scrollTo({ top: 0 })
   }, [shownId])
 
+  // 阅读进度条：跟随 BookWorkspace 的 <main> 滚动，更新拇指位置与高度
+  useEffect(() => {
+    if (listOpen || !shownId) {
+      setScrollState(null)
+      return
+    }
+    const el = boxRef.current?.closest('main')
+    if (!el) return
+    const update = () => {
+      const max = el.scrollHeight - el.clientHeight
+      setScrollState(
+        max > 0
+          ? { top: el.scrollTop / max, thumb: Math.max(0.05, el.clientHeight / el.scrollHeight) }
+          : null
+      )
+    }
+    update()
+    el.addEventListener('scroll', update, { passive: true })
+    // 字号 / 窗口变化只改内容高度、不触发滚动事件，用 ResizeObserver 补一次重算
+    const ro = new ResizeObserver(update)
+    ro.observe(el)
+    if (boxRef.current) ro.observe(boxRef.current)
+    return () => {
+      el.removeEventListener('scroll', update)
+      ro.disconnect()
+    }
+  }, [listOpen, shownId])
+
   if (isError && !book) {
     return <ErrorBox error={error} onRetry={() => refetch()} dark={dark} />
   }
@@ -198,6 +228,16 @@ export default function Read() {
     const n = lineChapters[chIdx + 1]
     if (n) go(n.id)
     else backToList()
+  }
+  /** 在进度条上按下 / 拖动：跳到对应位置 */
+  const jumpScroll = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const el = boxRef.current?.closest('main')
+    if (!el) return
+    const max = el.scrollHeight - el.clientHeight
+    if (max <= 0) return
+    const rect = e.currentTarget.getBoundingClientRect()
+    const ratio = Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height))
+    el.scrollTop = ratio * max
   }
 
   return (
@@ -451,6 +491,50 @@ export default function Read() {
             </button>
           </div>
         </BottomSheet>
+      )}
+
+      {/* 阅读进度条 + 上/下一章快捷键：只在正文视图、非选段模式下显示 */}
+      {!listOpen && chapter && !segmentMode && (
+        <>
+          {scrollState && (
+            <div
+              className="fixed inset-y-0 right-0 z-30 w-4 touch-none"
+              onPointerDown={jumpScroll}
+              onPointerMove={(e) => e.buttons === 1 && jumpScroll(e)}
+            >
+              <div
+                className="absolute left-1/2 w-[3px] -translate-x-1/2 rounded-full bg-orange-500/50"
+                style={{
+                  top: `${scrollState.top * (1 - scrollState.thumb) * 100}%`,
+                  height: `${scrollState.thumb * 100}%`
+                }}
+              />
+            </div>
+          )}
+          <div className="fixed bottom-24 right-3 z-30 flex flex-col gap-1.5">
+            <button
+              type="button"
+              disabled={chIdx <= 0}
+              onClick={prev}
+              className={`rounded-full px-3 py-2 text-xs shadow ${tone(
+                'bg-stone-900/45 text-white',
+                'bg-white/15 text-white'
+              )} ${chIdx <= 0 ? 'opacity-30' : ''}`}
+            >
+              上一章
+            </button>
+            <button
+              type="button"
+              onClick={next}
+              className={`rounded-full px-3 py-2 text-xs shadow ${tone(
+                'bg-stone-900/45 text-white',
+                'bg-white/15 text-white'
+              )}`}
+            >
+              {isLast ? '回目录' : '下一章'}
+            </button>
+          </div>
+        </>
       )}
 
       {/* 版本回看已随「改章不留档」拆除 */}
