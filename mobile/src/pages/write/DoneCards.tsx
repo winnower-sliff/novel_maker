@@ -1,9 +1,9 @@
 import type { Job } from '@shared/types'
 import { useState } from 'react'
-import QuickActionsBar from '../../components/QuickActionsBar'
+import { toastError } from '../../lib/toastStore'
 import { useUiStore } from '../../lib/uiStore'
 
-/** 章节完成卡（正文折叠+纪要+快捷钮） */
+/** 章节完成卡（正文折叠+纪要+模型给的建议钮）。任务触发的快捷入口已删（2026-12-02 用户决策：一切经聊天委托给导演） */
 export function ChapterDoneCard({
   job,
   chaptersById,
@@ -55,15 +55,15 @@ export function ChapterDoneCard({
           <RecapCard recap={recap} />
         </div>
       )}
-      {job.chapterId && (
+      {job.chapterId && recap?.quickActions?.length ? (
         <div className="mt-2">
-          <QuickActionsBar
+          <SuggestionChips
             chapterId={job.chapterId}
-            quickActions={recap?.quickActions}
+            suggestions={recap.quickActions}
             refresh={refresh}
           />
         </div>
-      )}
+      ) : null}
       <button
         type="button"
         className="mt-2 w-full rounded-xl border border-orange-200 py-2.5 text-sm text-stone-700"
@@ -71,6 +71,48 @@ export function ChapterDoneCard({
       >
         去读读这章
       </button>
+    </div>
+  )
+}
+
+/**
+ * 模型随章给的 2-3 个建议钮（recap.quickActions）：点一下把建议作为改稿指令交给导演（startRevise）。
+ * 入书卡上固定的改章钮与自由输入框已随「一切委托给导演」删掉（2026-12-02 用户决策），只留它们
+ */
+function SuggestionChips({
+  chapterId,
+  suggestions,
+  refresh
+}: {
+  chapterId: string
+  suggestions: Array<{ label: string; instruction: string }>
+  refresh: () => void
+}) {
+  const [busy, setBusy] = useState(false)
+  const revise = async (instruction: string) => {
+    setBusy(true)
+    try {
+      await window.api.job.startRevise(chapterId, instruction)
+      refresh()
+    } catch (e) {
+      toastError(e, '改稿失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="flex flex-wrap gap-x-2 gap-y-3">
+      {suggestions.map((a) => (
+        <button
+          key={a.label}
+          type="button"
+          disabled={busy}
+          className="min-h-10 -my-1.5 rounded-full border border-orange-300 bg-orange-100 px-3 py-1.5 text-xs text-orange-800 active:border-orange-600 disabled:opacity-40"
+          onClick={() => void revise(a.instruction)}
+        >
+          {a.label}
+        </button>
+      ))}
     </div>
   )
 }
