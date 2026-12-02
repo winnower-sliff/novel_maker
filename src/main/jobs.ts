@@ -428,8 +428,7 @@ async function runAgentChapterJob(
               summary: extra.summary,
               stateChanges: [],
               cardOps: [],
-              foreshadowOps: [],
-              quickActions: extra.quickActions
+              foreshadowOps: []
             }
           }
         })

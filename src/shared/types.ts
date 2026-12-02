@@ -531,8 +531,6 @@ export interface ChapterRecap {
     foreshadowId?: string
     atOrder?: number
   }>
-  /** agent 动态建议钮（2-3 个，随章情境变化；M4 用户决策） */
-  quickActions?: Array<{ label: string; instruction: string }>
 }
 
 export interface JobPayload {
@@ -732,35 +730,6 @@ export interface LintReport {
   wordCount: number
   targetWords: number | null
 }
-
-/** 改章固定快捷钮（章末常驻；agent 动态建议钮在 ChapterRecap.quickActions） */
-export const QUICK_ACTIONS: Array<{ label: string; instruction: string }> = [
-  {
-    label: '更狠',
-    instruction:
-      '把整章的情绪浓度和冲突烈度再加狠一档：对抗更尖锐、代价更具体、句子更短促有力。保持情节走向不变。'
-  },
-  {
-    label: '更柔',
-    instruction:
-      '把整章写得更柔软克制：放慢节奏、增加留白与细节感受、削弱直给的冲突，情绪藏在动作和景物里。保持情节走向不变。'
-  },
-  {
-    label: '加长',
-    instruction:
-      '扩写本章至约原字数的 1.5 倍：把交代过快的段落展开成完整场景（对话、动作、感官细节），不注水不复述。'
-  },
-  {
-    label: '缩短',
-    instruction:
-      '精简本章至约原字数的 0.7 倍：砍掉冗余交代与重复渲染，保留全部情节推进与关键画面，节奏更紧。'
-  },
-  {
-    label: '重写',
-    instruction:
-      '推翻本章的写法，用另一种完全不同的处理方式重写（换切入视角、换场景调度、换叙事顺序），情节事实与结局不变。'
-  }
-]
 
 // ── 现状卡（W1，纯数据组装零模型成本） ──────────────────────────────────────
 

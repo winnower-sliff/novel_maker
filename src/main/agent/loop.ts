@@ -151,7 +151,7 @@ export interface LoopOpts {
   /** 落章后回调（note chapter 消息/recap 进 payload/前情梗概合并/审计排队——jobs.ts 注入） */
   onChapterCommitted?: (
     chapter: { id: string; title: string; wordCount: number; orderNo: number; content: string },
-    extra: { summary: string; quickActions: Array<{ label: string; instruction: string }> }
+    extra: { summary: string }
   ) => void
   /**
    * 改稿成功后回调（jobs.ts 注入：同一任务里多次改稿只在任务结束时各刷新一次，去抖）。
@@ -318,15 +318,6 @@ export function interceptorDefs(mode: 'chapter' | 'free'): ToolDef[] {
               type: 'string',
               description:
                 '可选：改定章题（2-12 字，不带书名号、不写「第 N 章」）；不传沿用草稿章题'
-            },
-            quickActions: {
-              type: 'array',
-              description: '2-3 个本章专属快捷改章建议 [{label:4-8字, instruction:具体指令}]',
-              items: {
-                type: 'object',
-                properties: { label: { type: 'string' }, instruction: { type: 'string' } },
-                required: ['label', 'instruction']
-              }
             }
           }
         }
@@ -1330,14 +1321,9 @@ ${rows}
         // 纪要缺省用写手回执里的
         const summary = String(input.summary ?? '').trim() || lastDraft.receipt.summary
         if (summary) store.updateChapterSummary(chapter.id, summary)
-        const quickActions = Array.isArray(input.quickActions)
-          ? (input.quickActions as Array<{ label: string; instruction: string }>).filter(
-              (a) => a && typeof a.label === 'string' && typeof a.instruction === 'string'
-            )
-          : []
         chaptersCommitted++
         lastDraft = null
-        opts.onChapterCommitted?.(chapter, { summary, quickActions })
+        opts.onChapterCommitted?.(chapter, { summary })
         // 「第 N 章」按本线有效章序列的位置计（分叉线里章序号从 1 重排，orderNo 不可比）；
         // 带上章节 id：沉淀时 save_card / save_foreshadow 的证据要指向这一章
         const position = store.effectiveChapters(line.id).length
