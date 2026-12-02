@@ -76,8 +76,8 @@
   **暂停 / 继续**（2026-12-02）：`job:pause [jobId]` 只登记请求（内存 `pausing`，立即返回 running 快照），agent 循环在**安全点**停下——一轮结束（工具结果已回灌、下一次模型调用之前）、一个工具调用结束、子智能体（写手 / 调查员）的一个工具调用结束；不打断落库中的操作，取消优先于暂停（`pauseNow` 先 `throwIfAborted`）。停下时 `finishJob` 转 `state='paused'`，续跑状态存 `payload.resume`（`AgentLoopState`：对话全文含 tool_use / tool_result / 思考链、`historyLen` / `taskNote` / 轮次与各类补救计数、`lastDraft`、执行到一半的工具批次 `pending{results,current.sub,remaining}`；子智能体状态带原提示与写手的交稿状态 `WriterSessionState`——正文唯一落盘的时机），时间轴落 `step='paused'` 卡。
   `job:resume [jobId]` 重新排队（排到队尾）、`job:update` 推 queued，轮到它时 runner 把 `payload.resume` 喂回 `runAgentLoop({resume})`：先把 `pending` 那批工具做完（派子智能体的接着跑、不重新派卡不重组提示）再进下一轮；跑完 / 失败即清。paused **不占队列**（后面的任务照常跑）、看门狗与 `recoverJobsOnBoot` 只认 running（不动它，重启后仍 paused）、可取消；`job:list` / `listBriefs` 不带 `resume`（几十到几百 KB），`job:get` 才带；deploy 不把 paused 当进行中，`backup:restore` 把 paused 算作「还没结束」。
   **能暂停的只有 agent 循环**：chat，write 的 agent 段（`step==='agent'`；出计划书那一步、revise / review / audit / diagnose 都是一气呵成的几步模型调用，`job:pause` 400 说明原因）；排队中 / 已结束的任务也拒绝。续跑的写章任务直接回 agent 段（书后来开了计划模式也不重新出计划书）。
-- **聊天时间轴**：`messages` 表是单一事实源，`meta.kind` = action（用户动作）/ chat（导演白话）/ thinking（思考）/ tool（工具卡）/ job（节点卡）。事件五个：
-  `job:update`、`job:activity`（工具卡）、`job:progress`（写手已写字数，同一份落 `job.payload.progress`；`null` = 写手收工、收起进度）、`job:delta`（白话与思考的流式增量，带累计长度 total）、`message:append`。
+- **聊天时间轴**：`messages` 表是单一事实源，`meta.kind` = action（用户动作）/ chat（导演白话）/ thinking（思考）/ tool（工具卡）/ job（节点卡）。事件四个：
+  `job:update`、`job:progress`（写手已写字数，同一份落 `job.payload.progress`；`null` = 写手收工、收起进度）、`job:delta`（白话与思考的流式增量，带累计长度 total）、`message:append`（工具卡也走它——原来的 `job:activity` 事件手机端只写不读，2026-12-02 连 `tickerStore.acts` 一起删了）。
   **正文、改章等一切生成内容不进聊天流**——agent 一律调工具产出，聊天里只有对话、思考、工具卡和成品卡（入书卡）；没入书的草稿连工具卡详情里也不出现（工具用 `ToolResult.card` 把详情换成给作者看的说明）。
   流式内容周期落进 job 的 `payload.answer` / `payload.draftText`，服务端是唯一真相源。
 - **写章**（走向卡已废除，用户决策：聊天驱动、agent 自主定走向；正文由主智能体派写作子智能体写，见 DECISIONS §15）：`job:startWrite [bookId, hint?]` → 若书开了 `planMode`，先出本章计划书并停在 `waiting_user`（step = `plan`），

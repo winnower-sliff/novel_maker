@@ -1,13 +1,7 @@
 import type { AgentLoopState, ChatMessage, Job, JobPayload } from '../shared/types.js'
 import { interceptorDefs, type LoopOpts, runAgentLoop } from './agent/loop.js'
 import { toolDefs } from './agent/tools.js'
-import {
-  emitJob,
-  emitJobActivity,
-  emitJobDelta,
-  emitJobProgress,
-  emitMessageAppend
-} from './broadcast.js'
+import { emitJob, emitJobDelta, emitJobProgress, emitMessageAppend } from './broadcast.js'
 import { noteRevisedForArchive, scheduleEventExtraction } from './director/archive.js'
 import { isQuotaError } from './director/callJson.js'
 import { scheduleSummaryProofread } from './director/consolidate.js'
@@ -271,20 +265,13 @@ function revisionSink(): { onChapterRevised: (chapterId: string) => void; flush:
   }
 }
 
-/** agent say 落库工厂：工具卡同时实时广播（job:activity） */
+/** agent say 落库工厂：工具卡随 message:append 实时上墙 */
 function agentSay(
   jobId: string,
   bookId: string
 ): (content: string, meta?: Record<string, unknown>) => void {
   return (content, meta) => {
     pushMessage({ bookId, role: 'assistant', content, meta: { jobId, ...meta } })
-    if (meta?.kind === 'tool') {
-      emitJobActivity(jobId, {
-        tool: String(meta.tool ?? ''),
-        summary: String(meta.summary ?? ''),
-        ok: meta.ok !== false
-      })
-    }
   }
 }
 

@@ -331,8 +331,6 @@ export type RetOf<C extends InvokeChannels> = (typeof invokeContract)[C]['ret']
 export interface EventContract {
   /** 任务状态变化（含 waiting_user 提醒、done/failed 终态） */
   'job:update': [jobId: string, job: Job]
-  /** agent 工具卡实时推送（每次工具调用一条） */
-  'job:activity': [jobId: string, act: { tool: string; summary: string; ok: boolean }]
   /**
    * 生成进度（写手已写字数——正文不进聊天流，时间轴只报进度）；null = 写手收工，收起进度。
    * 同一份进度落在 job.payload.progress，断线重连后以它为准
@@ -340,13 +338,12 @@ export interface EventContract {
   'job:progress': [jobId: string, p: { phase: 'draft' | 'revise'; chars: number } | null]
   /** 导演白话流式增量（chat 气泡）；total=累计长度，失配即全量补拉 */
   'job:delta': [jobId: string, kind: 'text' | 'thinking', chunk: string, total: number]
-  /** 聊天流新消息落库（agent 运行中实时推，前端精确追加不整页重拉） */
+  /** 聊天流新消息落库（agent 运行中实时推，前端精确追加不整页重拉）；工具卡也走这里 */
   'message:append': [msg: ChatMessageRow]
 }
 
 export const EVENT_CHANNELS = [
   'job:update',
-  'job:activity',
   'job:progress',
   'job:delta',
   'message:append'
@@ -435,7 +432,6 @@ export interface Api {
     list: InvokeFn<'job:list'>
     listBriefs: InvokeFn<'job:listBriefs'>
     onUpdate: SubscribeFn<'job:update'>
-    onActivity: SubscribeFn<'job:activity'>
     onProgress: SubscribeFn<'job:progress'>
     onDelta: SubscribeFn<'job:delta'>
   }
