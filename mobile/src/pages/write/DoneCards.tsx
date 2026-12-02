@@ -1,5 +1,6 @@
 import type { Job } from '@shared/types'
 import { useState } from 'react'
+import { useReadOnlyStore } from '../../lib/readonlyStore'
 import { toastError } from '../../lib/toastStore'
 import { useUiStore } from '../../lib/uiStore'
 
@@ -88,6 +89,8 @@ function SuggestionChips({
   suggestions: Array<{ label: string; instruction: string }>
   refresh: () => void
 }) {
+  // 这组钮点了会直接起改稿任务，不经过聊天的只读拦截——只读开着时整组不显示
+  const readOnly = useReadOnlyStore((s) => s.readOnly)
   const [busy, setBusy] = useState(false)
   const revise = async (instruction: string) => {
     setBusy(true)
@@ -100,6 +103,7 @@ function SuggestionChips({
       setBusy(false)
     }
   }
+  if (readOnly) return null
   return (
     <div className="flex flex-wrap gap-x-2 gap-y-3">
       {suggestions.map((a) => (
