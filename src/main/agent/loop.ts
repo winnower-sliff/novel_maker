@@ -536,6 +536,12 @@ const SENTENCE_END = /[。！？!?\n]/
 const QUESTION_RE = /要不要|是否|能否|能不能|可不可以|可否|还是|需要[^。\n]{0,12}吗|吗\s*$|吗[，,]/
 /** 举例 / 假设：句前有这些词，承诺只是打个比方 */
 const EXAMPLE_RE = /(比如|例如|譬如|比方|就像|像是|诸如)[^。！？!?\n]{0,30}$/
+/**
+ * 条件承诺（要的话我这就改 / 你点头我马上加 / 如果要就立刻动）：承诺挂在作者的许可上，本来就该等作者决定。
+ * 2026-12-02 线上观察：「要的话我这就改配置」被当成光说不练追问了一次，模型只能改口重说一遍。
+ */
+const CONDITIONAL_RE =
+  /的话|若|如果|假如|要是|倘若|需不需要|要不要|是否需要|你(?:说|点头|同意|想要|愿意|需要|定|拍板|发话|吩咐)/
 /** 承诺前紧挨着否定（我没说要现在就改 / 不用马上动）：不是承诺。单字否定词只在句首才算（「错别字」「非常」里的不算） */
 const NEGATED_RE =
   /(?:不用|不必|不想|不要|不能|不该|不会|不准|不许|不可|不再|不是要|并非|并没|没有|没说|没打算|无需|无须|暂不|先不|非得)[^，。！？!?\n]{0,4}$|(?:^|[，。！？!?\s])(?:不|别|没|未|勿|莫|无|非)[^，。！？!?\n]{0,4}$/
@@ -571,7 +577,7 @@ function insideQuote(text: string, at: number): boolean {
 /**
  * 回复里有没有「承诺了却没动手」的句子（拦「光说不练」）：返回第一处没被排除的承诺片段，没有则 null。
  * 排除（2026-12-01 线上实锤：复查报告与误触后的问句都被追问过，模型被逼得自行改了 6 章）：
- * 片段在引号 / 书名号里；所在句是问句；句前有「比如 / 例如」；紧挨着否定；整条是等作者拍板的报告。
+ * 片段在引号 / 书名号里；所在句是问句；句前有「比如 / 例如」；紧挨着否定；句前挂着条件；整条是等作者拍板的报告。
  */
 export function promiseToAct(text: string): string | null {
   if (!text.trim() || REPORT_RE.test(text)) return null
@@ -582,7 +588,7 @@ export function promiseToAct(text: string): string | null {
     const sentence = text.slice(start, end)
     if (/[？?]/.test(text[end] ?? '') || QUESTION_RE.test(sentence)) continue
     const before = sentence.slice(0, at - start)
-    if (EXAMPLE_RE.test(before) || NEGATED_RE.test(before)) continue
+    if (EXAMPLE_RE.test(before) || NEGATED_RE.test(before) || CONDITIONAL_RE.test(before)) continue
     return m[0]
   }
   return null

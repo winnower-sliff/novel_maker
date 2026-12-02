@@ -295,6 +295,20 @@ try {
   )
   ok((await invoke('chapter:get', ch1.id)).content === DRAFT, '出报告后正文一字不动')
 
+  // ── ② 条件承诺 → 不追问（2026-12-02 线上：「要的话我这就改配置」被追问后只能改口重说） ──
+  const CONDITIONAL = '现在开着只读，我动不了。要的话我这就改配置，切回写作后再发一句就行。'
+  from = seen.length
+  push('main', { text: CONDITIONAL })
+  job = await waitJob(
+    (await invoke('job:startChat', book.id, '帮我把目标字数改成 2000')).id,
+    '条件承诺'
+  )
+  reqs = mainReqs(from)
+  ok(
+    reqs.length === 1 && !JSON.stringify(reqs).includes(NUDGE_MARK),
+    `条件承诺不触发追问（主循环 ${reqs.length} 次调用，应为 1）`
+  )
+
   // ── ③ 没点名的改稿：作者本轮没有祈使词，模型调 revise_chapter 照常改成功 ──
   //    （点名闸 2026-12-01 上线当晚即误拒正常改稿，已撤销：关键词判不了自然语言意图）
   from = seen.length
