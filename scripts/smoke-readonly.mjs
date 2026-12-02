@@ -3,10 +3,9 @@
  * 覆盖（规格见 DECISIONS §17 只读模式）：
  *   ① 只读聊天：写工具与意图工具被拦（卡 / 书配置不变、不排新任务），读工具与调查员照常；
  *      模型只看到拦截说明（踩坑 19：断言只查 tool_result），系统提示每轮带只读一节
- *   ② 写作模式不受影响；模式随消息走——在跑任务不因后发消息的开关改变
+ *   ② 写作模式不受影响（模式随消息走；在跑任务收到另一模式插话的情形由 smoke-inject 覆盖）
  * 须先 npm run build（打的是 dist）。
- * 桩的队列按剧本排（main / writer / research 三条道，后台记忆调用走旁路）；holdLane 把某条道的
- * 下一次应答扣住不放，用来把「第二条消息落在模型调用进行中」做成确定性的时序（waitParked 等它扣住）。
+ * 桩的队列按剧本排（main / writer / research 三条道，后台记忆调用走旁路）。
  */
 import { spawn } from 'node:child_process'
 import { mkdtempSync, writeFileSync } from 'node:fs'
@@ -65,17 +64,10 @@ const SIDE = [
 
 const queues = { main: [], writer: [], research: [] }
 const seen = []
-const hold = { lane: null, parked: [] }
 
 const call = (name, args) => ({ toolCalls: [{ name, arguments: args ?? {} }] })
 const text = (t) => ({ text: t })
 const push = (lane, ...items) => queues[lane].push(...items)
-const holdLane = (lane) => {
-  hold.lane = lane
-}
-const release = () => {
-  for (const p of hold.parked.splice(0)) respond(p.res, p.item)
-}
 
 const laneOf = (system) =>
   system.includes(WRITER_MARK) ? 'writer' : system.includes(RESEARCH_MARK) ? 'research' : 'main'
@@ -138,11 +130,6 @@ const llm = createServer((req, res) => {
       return
     }
     const item = queues[lane].length ? queues[lane].shift() : '{}'
-    if (hold.lane === lane) {
-      hold.lane = null
-      hold.parked.push({ res, item })
-      return
-    }
     respond(res, item)
   })
 })
@@ -182,14 +169,6 @@ async function waitJob(jobId, pred, label, timeoutMs = 60_000) {
   }
 }
 const waitDone = (jobId, label) => waitJob(jobId, (j) => j.state === 'done', label)
-/** 等桩把某条道的应答扣住（= 模型调用进行中），再发第二条消息 */
-async function waitParked(label) {
-  for (let i = 0; ; i++) {
-    if (hold.parked.length > 0) return
-    if (i >= 100) throw new Error(`${label}：桩一直没扣住请求`)
-    await sleep(100)
-  }
-}
 
 const toolCards = async (bookId, jobId) =>
   (await invoke('message:list', bookId)).filter(
@@ -332,28 +311,6 @@ try {
   ok(
     !reqsOf('main', '帮我存一张设定卡').some((r) => r.system.includes('## 只读模式')),
     '② 写作模式的系统提示没有只读一节'
-  )
-
-  // ── ② 切开关不影响在跑任务 ───────────────────────────────────────────────
-  holdLane('main')
-  push(
-    'main',
-    call('save_card', { title: '在跑任务存的卡' }),
-    call('finish', { message: '第一个任务完成了。' }),
-    call('save_card', { title: '只读二试图存的卡' }),
-    call('finish', { message: '第二个任务只能给建议。' })
-  )
-  const first = await invoke('job:startChat', bookId, '第一个任务：存一张卡')
-  const second = await invoke('job:startChat', bookId, '第二个任务：也存一张卡', true)
-  ok(first.state === 'running' && second.state === 'queued', '② 第二条消息在跑时排队')
-  await waitParked('② 第一个任务的模型调用')
-  release()
-  await waitDone(first.id, '在跑任务')
-  await waitDone(second.id, '后发的只读消息')
-  const titlesAfterToggle = await cardTitles(lineId)
-  ok(
-    titlesAfterToggle.includes('在跑任务存的卡') && !titlesAfterToggle.includes('只读二试图存的卡'),
-    '② 在跑的任务按它开始时的模式跑完；后发的只读消息被拦（模式随消息）'
   )
 } catch (err) {
   failed++

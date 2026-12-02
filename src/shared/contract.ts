@@ -262,7 +262,8 @@ export const invokeContract = {
   'job:startReview': { args: z.tuple([z.string()]), ret: ret<Job>() },
   'job:startAudit': { args: z.tuple([z.string()]), ret: ret<Job>() },
   'job:startDiagnose': { args: z.tuple([z.string(), z.string()]), ret: ret<Job>() },
-  // 第三参 = 作者发这句话时开着「只读」：模式随消息走，任务按开始时的模式跑完（运行中不响应开关变化）
+  // 第三参 = 作者发这句话时开着「只读」：模式随消息走，任务按开始时的模式跑完（运行中不响应开关变化）。
+  // 同书有导演在跑时这句话插给它、不另起任务——返回的就是那个在跑的任务
   'job:startChat': {
     args: z.tuple([z.string(), z.string(), z.boolean().optional()]),
     ret: ret<Job>()

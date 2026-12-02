@@ -86,7 +86,17 @@ function fallbackDigest(mid: ChatMessage[]): string {
     .slice(0, 2400)
 }
 
-export interface LoopOpts {
+/**
+ * 作者在任务运行中插进来的话（jobs.ts 的 startChat 分流送来）。
+ * 送达点在 runAgentLoop 的 deliver：每次模型调用之前、收尾返回之前
+ */
+export interface Injection {
+  text: string
+  /** 这句是作者开着「只读」发的：只回答、不因它发起新改动 */
+  readOnly?: boolean
+}
+
+export interface LoopOpts<I extends Injection = Injection> {
   jobId: string
   bookId: string
   /** 给 agent 的任务指令（写章/聊天/自由任务） */
@@ -103,7 +113,8 @@ export interface LoopOpts {
   mode: 'chapter' | 'free'
   /**
    * 只读任务（作者开着「只读」发的聊天）：写工具与意图工具一律拦下，只查与说。
-   * 写章任务不受影响——只读只对 free 模式生效
+   * 写章任务不受影响——只读只对 free 模式生效。运行中被写作模式的插话解锁后从此刻起可改
+   * （写作任务不会因只读插话降级，闸门只松不紧）
    */
   readOnly?: boolean
   maxTurns?: number
@@ -118,6 +129,12 @@ export interface LoopOpts {
    * intercept 接子循环自己的拦截工具，回 null 走默认拦截表与普通工具
    */
   subagent?: { intercept?: ToolInterceptor }
+  /** 取一条待送达的插话（没有返回 undefined）。循环在每次模型调用之前、以及收尾返回之前各查一次——收尾前送达的插话把任务救活接着跑，作者的话绝不丢 */
+  takeInjection?: () => I | undefined
+  /** 插话送达模型时回调（jobs.ts 回写消息行的「导演已看到」） */
+  onInjected?: (items: I[]) => void
+  /** 只读任务被写作模式的插话解锁（从此刻起可改）时回调 */
+  onUnlocked?: () => void
   /** 导演白话流式（chat 气泡预览；正文/改章不走这里——见 onProgress） */
   onDelta?: (t: string) => void
   /** 思考链流式（chat 折叠区；正文/改章不接） */
@@ -467,7 +484,7 @@ function agentSystem(
       ? `
 
 ## 只读模式（作者此刻开着「只读」）
-现在不能改动任何内容：save_* / patch_* / delete_* / 线操作 / revise_chapter / propose_chapter / request_review / request_audit 调了也会被系统拦下（作者会看到「已拦截」卡）。只查、只说——给分析、建议和示例文字，不要说「这就改」；作者要落实，请作者切回「写作」后再发一遍，这一轮作者的偏好也先不落库、同样提醒作者切回后再说。`
+现在不能改动任何内容：save_* / patch_* / delete_* / 线操作 / revise_chapter / propose_chapter / request_review / request_audit 调了也会被系统拦下（作者会看到「已拦截」卡）。只查、只说——给分析、建议和示例文字。你此刻改不了任何东西，不要说「这就改」「我这就动」（作者会以为已经改了），要落实的改法一律写成「切回「写作」后发一句……」——作者切回后发来的话会直接送到你这里，届时直接动手。这一轮作者的偏好也先不落库、同样提醒作者切回后再说。`
       : ''
   // 稳定内容在前、每章都变的记忆简报在后（DeepSeek 前缀缓存按前缀整体命中）
   return `${directorPersona()}
@@ -714,7 +731,12 @@ const BRIEF_EXCERPT = 120
  * 「派写手」卡在动笔前就上墙：作者先看到导演给了写手什么任务，写手的工具卡跟在它后面，
  * 而不是等整章写完才补一张派写手的卡。
  */
-function sayDispatch(opts: LoopOpts, tool: string, summary: string, brief: string): void {
+function sayDispatch(
+  opts: Pick<LoopOpts, 'jobId' | 'say'>,
+  tool: string,
+  summary: string,
+  brief: string
+): void {
   opts.say(brief.slice(0, BRIEF_MAX), {
     kind: 'tool',
     jobId: opts.jobId,
@@ -725,7 +747,9 @@ function sayDispatch(opts: LoopOpts, tool: string, summary: string, brief: strin
   })
 }
 
-export async function runAgentLoop(opts: LoopOpts): Promise<LoopResult> {
+export async function runAgentLoop<I extends Injection = Injection>(
+  opts: LoopOpts<I>
+): Promise<LoopResult> {
   const { jobId, bookId, task, mode } = opts
   const maxTurns = opts.maxTurns ?? 30
   // 写章任务里沉淀设定/伏笔必须附本章原句，服务端核对（M5）；聊天模式由作者点名，不强制
@@ -750,6 +774,12 @@ export async function runAgentLoop(opts: LoopOpts): Promise<LoopResult> {
   let chaptersCommitted = 0
   let finishText = ''
   let lastFinishMessage = ''
+  // 只读随插话可变：写作模式的插话解锁只读任务（写作任务不降级，闸门只松不紧）
+  let readOnly = opts.readOnly === true
+  // 轮次预算：插话送达就续（至少再给 8 轮），作者插多少句都不至于把任务卡死在「最大轮数」
+  let budget = maxTurns
+  /** 已送达的插话原文：上下文压缩时并入 task 消息，作者的话永远留在上下文里 */
+  const injected: Array<{ text: string; readOnly: boolean }> = []
   // 子智能体只能调自己清单里的工具（runOne 里核对）
   const allowedTools = new Set(opts.tools.map((t) => t.name))
 
@@ -765,7 +795,9 @@ export async function runAgentLoop(opts: LoopOpts): Promise<LoopResult> {
     onTurn: opts.onTurn,
     onProgress: opts.onProgress,
     say: opts.say,
-    readOnly: opts.readOnly
+    get readOnly() {
+      return readOnly
+    }
   }
 
   /** 取消检查：jobs 层 abort（作者取消/看门狗）后不再发起任何调用、不再执行任何工具 */
@@ -773,9 +805,70 @@ export async function runAgentLoop(opts: LoopOpts): Promise<LoopResult> {
     if (signal?.aborted) throw new StepError('任务已取消', 'aborted')
   }
 
+  /** 压缩时并入 task 消息的插话原文块：中段的插话 user 行可能被压进纪要，原文在这里不丢 */
+  function injectedBlock(): string {
+    if (!injected.length) return ''
+    const lines = injected.map(
+      (x) => `- ${x.readOnly ? '（作者开着只读发的：只答不改）' : ''}${x.text}`
+    )
+    return `${N}${N}〔作者运行中插话（原文，以它为准）〕${N}${lines.join(N)}`
+  }
+
+  /**
+   * 往对话尾部加一段 user 侧文本：末尾是 user 消息就并入（保持 user/assistant 交替，
+   * tool_result 仍紧跟它所属的 tool_use），否则新起一条
+   */
+  function pushUser(text: string): void {
+    const last = messages[messages.length - 1]
+    if (last?.role === 'user') {
+      if (typeof last.content === 'string') last.content = `${last.content}${N}${N}${text}`
+      else last.content = [...last.content, { type: 'text', text }]
+      return
+    }
+    messages.push({ role: 'user', content: text })
+  }
+
+  /**
+   * 送达插话：取空待送达队列，合并成一条 user 消息交给模型；返回是否送达了（调用点据此决定接着跑还是照常收尾）。
+   * 送达点只有「上一轮工具全部执行完之后」——同一轮的 tool_result 必须连续回灌，插话不能插在中间
+   */
+  function deliver(): boolean {
+    if (!opts.takeInjection) return false
+    const items: I[] = []
+    for (;;) {
+      const it = opts.takeInjection()
+      if (!it) break
+      items.push(it)
+    }
+    const tail = items.at(-1)
+    if (!tail) return false
+    const fromReadOnly = tail.readOnly === true
+    let note: string
+    if (readOnly && !fromReadOnly) {
+      readOnly = false
+      note = '作者已切回写作模式，从这句起可以改动——拿着你刚给的建议直接动手，不用让作者再发一遍。'
+      opts.onUnlocked?.()
+    } else if (fromReadOnly && !readOnly) {
+      note = '这句是作者开着「只读」发的：只回答、不因这句发起新改动；原任务手头的改动照常。'
+    } else {
+      note = '作者在你干活时发来的，可能是在纠正或追加上面的要求，以它为准。'
+    }
+    const body = items.map((it, i) => (items.length > 1 ? `${i + 1}. ${it.text}` : it.text))
+    // finish 之后才送达的插话把任务救活了：上一轮的收尾话作者还没看到，先补出来再接着干
+    if (lastFinishMessage) {
+      opts.say(lastFinishMessage, { kind: 'chat', jobId })
+      lastFinishMessage = ''
+    }
+    pushUser(`〔作者插话〕${body.join(N)}${N}${N}（系统说明：${note}）`)
+    for (const it of items) injected.push({ text: it.text, readOnly: it.readOnly === true })
+    budget = Math.max(budget, turn + 8)
+    opts.onInjected?.(items)
+    return true
+  }
+
   /**
    * 上下文压缩：累计超 60000 字时，把 task 之后、末尾 8 条之前的中间段摘要成〔前情工作纪要〕，
-   * 并入 task 消息（任务原文永远保留）。可重复触发——长任务一次压不住，只压一次上下文仍会涨爆。
+   * 并入 task 消息（任务原文与已送达的作者插话原文永远保留）。可重复触发——长任务一次压不住，只压一次上下文仍会涨爆。
    * 摘要失败退回逐条截断，保证调用必达。
    */
   async function compactIfNeeded(): Promise<void> {
@@ -811,7 +904,7 @@ ${rows}
     }
     messages.splice(head, safe - head)
     taskNote += `${N}${N}〔前情工作纪要（${mid.length} 条已压缩）〕${N}${digest}`
-    messages[historyLen + 1] = { role: 'user', content: `${task}${taskNote}` }
+    messages[historyLen + 1] = { role: 'user', content: `${task}${injectedBlock()}${taskNote}` }
   }
 
   let truncNudges = 0 // 截断补救次数（思考占满导致空响应、工具参数被截断都计入）：之后各轮输出预算翻倍
@@ -922,9 +1015,10 @@ ${rows}
 
   let turn = 0
 
-  while (turn < maxTurns) {
+  while (turn < budget) {
     opts.onTurn?.() // 每轮喂狗：有真实进展就续看门狗（挂死/死循环不喂→照杀）
     book = store.getBook(bookId) ?? book // 每轮重读（agent 可能改了配置/切了线）
+    deliver() // 作者插话在每次模型调用之前送达（上一轮的工具已全部执行完）；系统提示每轮重建，解锁只读随之生效
     await compactIfNeeded()
     const line = store.activeLine(book)
     // 输出预算：思考计入输出 token（DeepSeek/GPT 系皆然），上限必须盖住「思考+正文」，只按实际生成计费；
@@ -933,7 +1027,7 @@ ${rows}
     const res = await callRaw(
       {
         slot: opts.slot ?? 'director',
-        system: opts.system ?? agentSystem(book, line?.id ?? '', mode, opts.readOnly === true),
+        system: opts.system ?? agentSystem(book, line?.id ?? '', mode, readOnly),
         user: task,
         jsonHint: '',
         params: {
@@ -993,14 +1087,16 @@ ${rows}
         }
       }
       // 光说不练检测：本轮承诺执行（这就改/马上删…）却没带任何工具调用——不放过，逼一轮。
-      // 问句、报告、举例、引号里的承诺都不算（promiseToAct）；被追问后回「没有承诺 / 上一条是问句」也不再追第二次
-      if (res.text.trim() && promiseNudges < 2) {
+      // 问句、报告、举例、引号里的承诺都不算（promiseToAct）；被追问后回「没有承诺 / 上一条是问句」也不再追第二次。
+      // 只读下不追问：导演本就改不了，追问只会逼出第二遍「切回写作后我再改」（2026-12-02 线上实锤：两条几乎相同的更正卡）
+      if (!readOnly && res.text.trim() && promiseNudges < 2) {
         const promise = promiseToAct(res.text)
         if (promise && promiseNudges > 0 && isPromiseProtest(res.text)) {
           console.warn(
             `[agent] jobId=${jobId} 第 ${turn} 轮模型说明上一条不是承诺（不再追问），按原回复收尾`
           )
           messages.push(assistantMessage(res.text.trim(), res.thinking))
+          if (deliver()) continue
           return { text: finishText || '（导演没有说话）', turns: turn, chaptersCommitted }
         }
         if (promise) {
@@ -1010,18 +1106,19 @@ ${rows}
           )
           // 承诺原文先进历史，否则模型只看到「你刚才承诺了」却不知道自己承诺了什么
           messages.push(assistantMessage(res.text.trim(), res.thinking))
-          // 只读下不能让它「现在就调工具」：作者会以为改过了，要它改口成建议
           messages.push({
             role: 'user',
-            content: opts.readOnly
-              ? '（系统提示：你刚才说要动手，但现在是只读模式，不能改动任何内容——作者会以为已经改了。请改为用文字给出建议或示例，并提醒作者切回「写作」后再发一遍。）'
-              : mode === 'free'
+            content:
+              mode === 'free'
                 ? '（系统提示：你刚才口头承诺要执行操作，但本轮没有调用任何工具。若确实有待执行的承诺，现在直接调用对应工具完成；若上一条其实没有承诺、只是提问或给建议，就用一句话等作者确认，不要再重复承诺。）'
                 : '（系统提示：你刚才口头承诺要执行操作，但本轮没有调用任何工具。现在要么立即调用对应工具执行，要么向作者明确说明为什么暂不执行——禁止空头承诺。）'
           })
           continue
         }
       }
+      // 纯文本终轮：作者的话此刻已经到了——先留在对话里，再查一次插话；有就接着跑，没有才收尾
+      if (res.text.trim()) messages.push(assistantMessage(res.text.trim(), res.thinking))
+      if (deliver()) continue
       return { text: finishText || '（导演没有说话）', turns: turn, chaptersCommitted }
     }
 
@@ -1031,6 +1128,7 @@ ${rows}
     messages.push({ role: 'user', content: resultBlocks })
 
     if (finished) {
+      if (deliver()) continue // 收工后才到的插话把任务救活（deliver 会先把收尾话补给作者）
       const finishMsg = lastFinishMessage
       return {
         text: finishMsg || finishText || '完成',
@@ -1039,8 +1137,8 @@ ${rows}
       }
     }
   }
-  opts.say(`已到最大轮数（${maxTurns}），我先停在这里。`, { kind: 'chat', jobId })
-  return { text: finishText || '到达最大轮数', turns: maxTurns, chaptersCommitted }
+  opts.say(`已到最大轮数（${budget}），我先停在这里。`, { kind: 'chat', jobId })
+  return { text: finishText || '到达最大轮数', turns: turn, chaptersCommitted }
 
   // ── 单工具执行（拦截工具内联） ──────────────────────────────────────────
   async function runOne(name: string, input: Record<string, unknown>): Promise<ToolResult> {
@@ -1057,7 +1155,7 @@ ${rows}
       if (taken) return taken
     }
     // 只读闸在服务端：不管模型怎么想，写工具与意图工具到不了 store（卡照落，作者看得见导演试过）
-    if (opts.readOnly && !READONLY_ALLOWED.has(name)) {
+    if (readOnly && !READONLY_ALLOWED.has(name)) {
       return { ok: false, summary: '已拦截（只读模式）', data: READONLY_DATA }
     }
     switch (name) {

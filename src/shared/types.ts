@@ -623,6 +623,15 @@ export interface Job {
   updatedAt: number
 }
 
+/**
+ * 这条任务在跑时作者再发的话能不能直接插给它（服务端 startChat 分流与手机端输入框提示共用一条规则）：
+ * 只有导演循环在跑才插得到——chat 任务，或写章任务的导演段（写手在跑时插话在写手这次调用结束后送达导演）。
+ */
+export function isInjectableJob(job: Pick<Job, 'kind' | 'state' | 'step'>): boolean {
+  if (job.state !== 'running') return false
+  return job.kind === 'chat' || (job.kind === 'write' && job.step === 'agent')
+}
+
 // ── 自检（W6，零成本硬闸） ───────────────────────────────────────────────────
 
 export interface LintIssue {

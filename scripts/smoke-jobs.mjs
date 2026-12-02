@@ -1,5 +1,6 @@
 // 任务生命周期冒烟：启动即返回、串行不并发、取消真正中止、先来后到、重试、未知类型不堵队列、重启续跑。
 // 自带慢桩（每次模型调用延迟 3 秒），不占公共桩端口 3923，无需真实 LLM key。
+// 排队用例一律跨书发消息：同书有导演在跑时消息会插给它、不另起任务（见 smoke-inject.mjs），只有别的书才排队。
 import { spawn } from 'node:child_process'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -151,18 +152,21 @@ try {
 
   const book = await invoke('book:create', { title: '队列测试书' })
   const db = new DatabaseSync(join(DATA, 'novel.db'))
-  // 重启场景下草稿书会被清掉，先让这本书转正
-  db.prepare('UPDATE books SET draft=0 WHERE id=?').run(book.id)
+  const promote = db.prepare('UPDATE books SET draft=0 WHERE id=?')
+  // 重启场景下草稿书会被清掉（再建书也会顶掉上一本空草稿），建一本立刻转正一本
+  promote.run(book.id)
+  const bookB = await invoke('book:create', { title: '队列测试书B' })
+  promote.run(bookB.id)
   const insertJob = db.prepare(
     'INSERT INTO jobs (id, book_id, line_id, kind, state, step, payload, error, chapter_id, watchdog_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)'
   )
 
-  // ①② 启动即返回；忙时排队
+  // ①② 启动即返回；忙时排队（别的书才排队：同书的话插给在跑任务）
   const t0 = Date.now()
   const a = await invoke('job:startChat', book.id, '你好')
   const elapsed = Date.now() - t0
   ok(`① 启动即返回（${elapsed}ms < 1500ms）且已是运行中`, elapsed < 1500 && a.state === 'running')
-  const b = await invoke('job:startChat', book.id, '第二条')
+  const b = await invoke('job:startChat', bookB.id, '第二条')
   ok('② 忙时排队（queued）', b.state === 'queued')
   for (let i = 0; i < 100 && stub.calls < 1; i++) await sleep(100) // 等第一个请求真的到了模型
 
@@ -184,9 +188,10 @@ try {
   await expectFail('⑥ 不存在的任务报错', 'job:cancel', ['no-such-job'], '不存在')
 
   // ④⑤ 先来后到、串行不并发；取消排队中的任务后它不会被执行
+  // （E 在书 A 跑，F / G 发给书 B：书 B 没有在跑的任务，F 排队；G 发出时 F 只是排队、不在跑，G 也是新任务排队）
   const e = await invoke('job:startChat', book.id, 'FIFO-E')
-  const f = await invoke('job:startChat', book.id, 'FIFO-F')
-  const g = await invoke('job:startChat', book.id, 'FIFO-G')
+  const f = await invoke('job:startChat', bookB.id, 'FIFO-F')
+  const g = await invoke('job:startChat', bookB.id, 'FIFO-G')
   ok('⑤ 后发的两条都在排队', f.state === 'queued' && g.state === 'queued')
   await invoke('job:cancel', f.id)
   let overlapped = false

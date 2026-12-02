@@ -1,5 +1,11 @@
-import type { ChatMessage, Job, JobPayload } from '../shared/types.js'
-import { interceptorDefs, type LoopOpts, runAgentLoop } from './agent/loop.js'
+import {
+  type ChatMessage,
+  type ChatMessageRow,
+  isInjectableJob,
+  type Job,
+  type JobPayload
+} from '../shared/types.js'
+import { type Injection, interceptorDefs, type LoopOpts, runAgentLoop } from './agent/loop.js'
 import { toolDefs } from './agent/tools.js'
 import { emitJob, emitJobDelta, emitJobProgress, emitMessageAppend } from './broadcast.js'
 import { noteRevisedForArchive, scheduleEventExtraction } from './director/archive.js'
@@ -32,6 +38,7 @@ import {
   listJobs,
   listMessages,
   nextQueuedJob,
+  patchMessageMeta,
   previousChapter,
   replaceChapterContent,
   updateJob
@@ -44,6 +51,7 @@ import {
  * - 取消/看门狗真正中止：AbortSignal 贯穿到每次模型调用，收尾是条件写入——
  *   已被取消的任务不会被「跑完的执行器」覆盖成 done
  * - 每步落库（jobs.step+payload），waiting_user 等作者操作
+ * - 插话：同书有导演在跑时作者再发的话不另起任务，排进它的插话队列由循环在模型调用前取走（见 injections）
  * - 看门狗：running 超 10 分钟无进展标 failed
  */
 
@@ -53,6 +61,43 @@ type Runner = (job: Job, signal: AbortSignal) => Promise<Job | null>
 
 /** 在跑任务的取消控制器（全局串行：同一时刻至多一项） */
 const running = new Map<string, AbortController>()
+
+/**
+ * 作者插话：同书有可插的在跑任务时，`startChat` 不新建任务而是把话排进它的插话队列，
+ * agent 循环在每次模型调用之前取走（LoopOpts.takeInjection）；任务结束（不论成败）队列随之丢弃
+ */
+type Injectable = Injection & { msgId: string }
+const injections = new Map<string, Injectable[]>()
+
+/** 同书可插话的在跑任务（规则见 shared/types.ts 的 isInjectableJob） */
+function injectableJob(bookId: string): Job | null {
+  for (const id of running.keys()) {
+    const job = getJob(id)
+    if (job?.bookId === bookId && isInjectableJob(job)) return job
+  }
+  return null
+}
+
+/**
+ * 插话钩子：送达后回写消息行的 deliveredAt 并推任务更新（手机端把气泡翻成「导演已看到」）；
+ * 只读任务被写作模式的插话解锁时，把任务的 readOnly 清掉（之后的任务快照与真相一致）
+ */
+function injectionHooks(
+  job: Job
+): Pick<LoopOpts<Injectable>, 'takeInjection' | 'onInjected' | 'onUnlocked'> {
+  return {
+    takeInjection: () => injections.get(job.id)?.shift(),
+    onInjected: (items) => {
+      for (const it of items) patchMessageMeta(it.msgId, { deliveredAt: Date.now() })
+      const current = getJob(job.id)
+      if (current) emitJob(current)
+    },
+    onUnlocked: () => {
+      const current = updateJob(job.id, { payload: { readOnly: undefined } })
+      if (current) emitJob(current)
+    }
+  }
+}
 
 const runners: Partial<Record<Job['kind'], Runner>> = {
   write: runAgentWriteJob,
@@ -127,6 +172,7 @@ async function guarded(jobId: string, controller: AbortController, run: Runner):
       emitJob(failed)
     }
   } finally {
+    injections.delete(jobId)
     running.delete(jobId)
     pump()
   }
@@ -167,10 +213,11 @@ function userMsg(
   })
 }
 
-/** 落库+广播：聊天流新行实时推给前端（message:append），运行中也能上墙 */
-function pushMessage(input: Parameters<typeof appendMessage>[0]): void {
+/** 落库+广播：聊天流新行实时推给前端（message:append），运行中也能上墙；返回落库的行（插话要记它的 id） */
+function pushMessage(input: Parameters<typeof appendMessage>[0]): ChatMessageRow {
   const row = appendMessage(input)
-  if (row) emitMessageAppend(row)
+  emitMessageAppend(row)
+  return row
 }
 
 /**
@@ -374,6 +421,7 @@ async function runAgentChapterJob(
       onTurn: () => updateJob(job.id, { watchdogAt: Date.now() }),
       onProgress: progressRelay(job.id),
       onChapterRevised: revisions.onChapterRevised,
+      ...injectionHooks(job),
       onChapterCommitted: (chapter, extra) => {
         note(job.id, 'chapter', `《${chapter.title}》已入书`)
         updateJob(job.id, {
@@ -615,6 +663,9 @@ export function startChat(bookId: string, text: string, readOnly = false): Job {
   if (!line) throw new Error('书没有激活线')
   const t = text.trim()
   if (!t) throw new Error('消息不能为空')
+  // 同书有导演在跑：这句话插给它，不另起任务（在跑的看不到排队里的话——纠偏、追加只有插话才赶得上）
+  const target = injectableJob(bookId)
+  if (target) return inject(target, t, readOnly)
   // 模式随消息：记进任务 payload，之后开关怎么切都不影响这个任务
   const job = insertJob({
     bookId,
@@ -624,6 +675,20 @@ export function startChat(bookId: string, text: string, readOnly = false): Job {
   })
   userMsg(bookId, t, job.id, 'chat')
   return enqueue(job, runChatJob)
+}
+
+/** 插话：作者的话照常落时间轴（meta 记 injected 与目标任务），排进目标任务的插话队列；返回目标任务快照 */
+function inject(target: Job, text: string, readOnly: boolean): Job {
+  const row = pushMessage({
+    bookId: target.bookId,
+    role: 'user',
+    content: text,
+    meta: { kind: 'chat', jobId: target.id, injected: true, readOnly: readOnly || undefined }
+  })
+  const queue = injections.get(target.id) ?? []
+  queue.push({ text, readOnly: readOnly || undefined, msgId: row.id })
+  injections.set(target.id, queue)
+  return getJob(target.id) ?? target
 }
 
 async function runChatJob(job: Job, signal: AbortSignal): Promise<Job | null> {
@@ -676,6 +741,7 @@ async function runChatJob(job: Job, signal: AbortSignal): Promise<Job | null> {
         cs.reset()
         ts.reset()
       },
+      ...injectionHooks(job),
       // 意图动作（对话驱动开章/审读/审计）：避免 loop→jobs 循环依赖，经 actions 注入
       actions: {
         startChapter: (hint) => {

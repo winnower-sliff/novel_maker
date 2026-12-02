@@ -74,6 +74,9 @@
 - **任务**（`jobs.ts`）：kind = write / onboard / rewrite / revise / review / audit / diagnose / chat。全局串行队列（按入队先后：`nextQueuedJob` 按 `updated_at` 排，它只在进入 queued 时变），**启动接口一律入队即返回**——等整轮会让手机 30s 超时报「发送失败」。
   取消与看门狗经 `AbortSignal` 真正中止在跑的请求，终态写入带 `WHERE state='running'`（取消不被 done 覆盖）；running 超 10 分钟无进展标 failed。
   「暂停 / 继续」已于 2026-12-02 移除（作者裁决：有取消就够，续跑状态整套 `AgentLoopState` / `payload.resume` / `restoreWriter` 一并拆除，取消后重发只从聊天历史重建上下文）。
+  **运行中插话**（2026-12-02，见 DECISIONS §18）：`job:startChat` 先找同书可插的在跑任务（`shared/types.ts` 的 `isInjectableJob`：running 的 chat，或 write 的 `step==='agent'`），有就把这句话**插给它**、不另起任务、返回的就是那个在跑任务；作者消息照常落 user 行（`meta.injected` / `jobId` / `readOnly`），送达后回写 `meta.deliveredAt` 并 `job:update`（手机端据此把气泡下的状态翻成「导演已看到」）。不可插（计划待批 / 审读 / 改稿 / 诊断 / 别的书）照旧新建任务排队。
+  送达点（`agent/loop.ts` 的 `deliver()`，`LoopOpts.takeInjection / onInjected / onUnlocked`）：上一轮工具**全部**执行完之后、下一次模型调用之前（每轮顶部）+ 三处收尾返回前（finish 收工 / 纯文本终轮 / 抗议收尾）再查一次，有就接着跑、绝不丢（finish 后被插话救活的，先把上一轮收尾话补给作者再接着干）；多工具同轮的 tool_result 必须连续，插话不插在工具中间；到达时轮次预算放宽到 `turn + 8`；插话原文并入 task 消息（压缩不丢）。写手在跑时插话等写手交稿后才到导演（不深入写手层，由导演决定重派还是改稿）。
+  只读任务收到写作模式的插话即**解锁**（循环内 `readOnly=false`、系统提示每轮重建自然去掉只读一节、`payload.readOnly` 清空、`onUnlocked`），导演拿着自己刚给的建议直接动手；写作任务收到只读插话**不降级**（只回一句「这句只回答、不因这句发起新改动」的说明，闸门只松不紧）。
 - **聊天时间轴**：`messages` 表是单一事实源，`meta.kind` = action（用户动作）/ chat（导演白话）/ thinking（思考）/ tool（工具卡）/ job（节点卡）。事件四个：
   `job:update`、`job:progress`（写手已写字数，同一份落 `job.payload.progress`；`null` = 写手收工、收起进度）、`job:delta`（白话与思考的流式增量，带累计长度 total）、`message:append`（工具卡也走它——原来的 `job:activity` 事件手机端只写不读，2026-12-02 连 `tickerStore.acts` 一起删了）。
   **正文、改章等一切生成内容不进聊天流**——agent 一律调工具产出，聊天里只有对话、思考、工具卡和成品卡（入书卡）；没入书的草稿连工具卡详情里也不出现（工具用 `ToolResult.card` 把详情换成给作者看的说明）。
@@ -149,7 +152,7 @@
   `execToolUse` 把一次工具调用的执行与落卡收在一处；`runToolBatch` 把同一轮的工具调用整批执行完（`finish` 之后的同批工具照常执行，不悄悄丢掉模型交代的工具），返回 finish 是否已收工。
   - free 模式（`job:startChat`，历史取最近 12 条 chat 消息）没有写章权限：意图工具 `propose_chapter` / `request_review` / `request_audit` 转成排队任务或文本回报。
     纪律：涉及书里已发生的事先查再答，查不到就明说不确定；作者表达的长期偏好当轮存成钉选卡；开书引导定下的终局方向也落库为钉选卡「终局方向」。
-  - **只读模式**（2026-12-02，作者显式控制导演能不能改东西）：`job:startChat [bookId, text, readOnly?]`，模式随消息走、记进 `payload.readOnly`，任务按开始时的模式跑完（运行中不响应开关）。free 模式下只读任务的 `runOne` 用**白名单** `READONLY_ALLOWED`（读工具 + `list_lines` / `get_character` / `list_card_kinds` / `spawn_subagent` / `finish`）把关，其余（save_* / patch_* / delete_* / 线操作 / `revise_chapter` / `propose_chapter` / `request_*`，以后新增的工具默认也拦）一律 `{ok:false, summary:'已拦截（只读模式）', data:'只读模式：不能改动任何内容。用文字给建议或示例，请作者切回「写作」后再发'}`——卡照落（作者看得见导演试过）、模型只看 data；系统提示附「## 只读模式」一节，「光说不练」追问在只读下改成让它改口成建议。写章任务（chapter 模式）不受影响；调查员的 readOnly 透传只是双保险。
+  - **只读模式**（2026-12-02，作者显式控制导演能不能改东西）：`job:startChat [bookId, text, readOnly?]`，模式随消息走、记进 `payload.readOnly`，任务按开始时的模式跑；运行中收到**写作模式**的插话即解锁（见上文「运行中插话」），不响应开关本身。free 模式下只读任务的 `runOne` 用**白名单** `READONLY_ALLOWED`（读工具 + `list_lines` / `get_character` / `list_card_kinds` / `spawn_subagent` / `finish`）把关，其余（save_* / patch_* / delete_* / 线操作 / `revise_chapter` / `propose_chapter` / `request_*`，以后新增的工具默认也拦）一律 `{ok:false, summary:'已拦截（只读模式）', data:'只读模式：不能改动任何内容。用文字给建议或示例，请作者切回「写作」后再发'}`——卡照落（作者看得见导演试过）、模型只看 data；系统提示附「## 只读模式」一节。只读下**完全不追问**「光说不练」（`promiseToAct` 分支带 `!readOnly`；线上实锤：导演一句「我这就动」被追两次、连发两条几乎相同的更正），系统提示明令不说「这就改」「我这就动」、要落实的改法一律写成「切回「写作」后发一句……」。写章任务（chapter 模式）不受影响；调查员的 readOnly 透传只是双保险。
   - **子智能体**共用 `runSubagent`（同一套循环嵌套跑，`maxTurns` 调查员 12 / 写手 16——12 轮实锤不够：5 段交稿 + 2 次读 + 2 次退回就跑满、回执都没交）：透传父任务的取消信号与看门狗喂狗、只能调自己清单里的工具（模型幻觉出清单外的工具直接拒）。
     作者可见性看规格有没有 `cardMeta`：调查员对作者不可见；写作子智能体每调一个清单内的工具落一张工具卡（白话与思考照旧不进时间轴，清单外的幻觉工具不落卡）。
     `spawn_subagent` 派只读调查员（只带读工具、只回报结论，要翻大量资料但只要结论时派它去）；`write_chapter_draft` 与 `revise_chapter` 的 `brief` 派写作子智能体（`agent/writer.ts`）。
@@ -166,7 +169,7 @@
 
 - 页面：Connect / Shelf / Onboard / BookWorkspace（写作·阅读·设定·线）/ Read / Cards / Lines / Settings，写作页拆在 `pages/write/`。连接地址在 `lib/conn.ts`（`DEFAULT_BASE_URL` = Tailscale IP:3910，连接页可改）。
 - **写作页只有对话**（2026-12-02 用户决策「这些快捷键全都删掉不需要这些功能，让ai想干嘛干嘛就行了」）：没有任何任务触发快捷入口——「写下一章 / 审读 / 全书审计」早已全对话化，入书卡上固定的改章钮（更狠 / 更柔 / 加长 / 缩短 / 重写）与自由输入框这次删掉；开章、审读、审计都经聊天委托给导演（`propose_chapter` 等意图工具）。入书卡上模型给的建议钮（`recap.quickActions`）与阅读页章末改章条（`QuickActionsBar`）已删（2026-12-02 用户决策）——它们点了会直接发起改章任务、不经聊天、只读开关管不到；删掉后改章只剩聊天委托导演一条路。服务端 `job:startWrite` 等通道不动。
-- **只读开关**（`lib/readonlyStore.ts` + `InputBar` 左侧的「只读」钮）：开着实心高亮（`aria-pressed`），发送时带 `readOnly:true`，输入框占位「随便问，不会改动任何内容」；手机本地记住（走 `lib/persist.ts`：APK 原生 Preferences / 浏览器 localStorage——不用 zustand 的 persist 中间件，它只写 localStorage，WebView 重启会丢），不按书存；只跟下一条消息走，不动在跑的任务。
+- **只读开关**（`lib/readonlyStore.ts` + `InputBar` 左侧的「只读」钮）：开着实心高亮（`aria-pressed`），发送时带 `readOnly:true`，输入框占位「随便问，不会改动任何内容」；手机本地记住（走 `lib/persist.ts`：APK 原生 Preferences / 浏览器 localStorage——不用 zustand 的 persist 中间件，它只写 localStorage，WebView 重启会丢），不按书存；只跟下一条消息走，不动在跑的任务。有可插的在跑任务时输入框占位改「（会插进当前任务）」（`Write.tsx` 用 `isInjectableJob(active)` 算、传给 `InputBar`），插话的作者气泡下方多一行状态（`MessageRow` 看 `meta.injected` 与 `meta.deliveredAt`）：「等导演手头这轮做完」→ 送达后「导演已看到」；任务结束都没送到则「没赶上，这句没被处理」。
 - `lib/bridge.ts`：`buildApi(transport)` 跑在 fetch + 单例 `EventSource('/api/events')` 上；invoke 带 30s 超时；SSE 断成 CLOSED 后手动退避重建并派发 `nm-sse-reconnect`。
 - 数据层 = TanStack Query（`lib/queries.ts`，写后按 key 失效）；UI 态 = zustand（`uiStore`、`tickerStore`、`conn`）。query 结果按可空处理（`.data?.x`）。
 - 流式恢复：前端收到的 delta 长度与 total 失配时用 `job.get` 补拉，不要在前端自行拼接猜测。
@@ -207,8 +210,8 @@
   - `smoke-writer-subagent.mjs` 自带按身份行路由的桩（端口 3976）并订阅 SSE，覆盖交稿 / 退回 / 回执 / 超轮 / 取消 / 三条改稿路径，以及时间轴可见性（派写手卡带简报、写手的卡带累计字数、进度事件与 payload 落库、卡片详情不带正文）；
     占位章题（纯函数直接打 dist 断言判定规则；链路：导演传占位章题 → 派写手卡与交稿卡按「第 N 章」称呼、写手首条消息带拟题要求、`finish` 的 `title` 在 `input_schema.properties` 里、写手拟题入书；`commit_chapter` 传真章题覆盖 / 传占位不覆盖并说明；写手没拟按「未命名」；导演给了真章题用导演的）。
   - `smoke-robustness.mjs`（智能体健壮性，服务端口 3958、自带按身份行路由的桩 3959；服务输出接管后断言日志时间戳）：追问排除（误触「bba」的问句、等作者拍板的报告不被追问；真承诺追问一次、抗议后不再追）、没点名的改稿照常执行、改章题（`revise_chapter` 只带 `title` 纯改名、正文 / 纪要 / 字数不动、无效章题被拒、同名不重复）、章节引用（`read_chapter` / `revise_chapter` 的 chapterId 认「第N章」「last」「章题」，超范围明确拒绝）、工具参数（裸换行 / 内层引号被修复照常执行、`finish` 与调查员回执被截断取前缀收尾、同一工具连续截断要求拆分且输出预算翻倍）、写手自动复检（退回 → `revise_draft` → 复检通过直接 finish；空段提交直接复检）、同任务三次改稿只重抽 / 重写一次、任务失败也刷新一次、别称过滤与存量清理、v5 库升到 v6 迁移一行不少且升级前留快照。
-  - `smoke-readonly.mjs`（只读模式，服务 3962、自带桩 3963）：只读聊天里写工具与意图工具被拦且卡 / 书配置 / 队列不变、读工具与调查员照常、模型只看到 data 的拦截说明、系统提示每轮带只读一节；写作模式不受影响、切开关不影响在跑任务（模式随消息）。
-    时序靠桩的 `holdLane`：把某条道的下一次应答扣住（`waitParked`），这时发第二条消息才落在「模型调用进行中」，再 `release`——用固定延时碰运气会飘。
+  - `smoke-readonly.mjs`（只读模式，服务 3962、自带桩 3963）：只读聊天里写工具与意图工具被拦且卡 / 书配置 / 队列不变、读工具与调查员照常、模型只看到 data 的拦截说明、系统提示每轮带只读一节；写作模式不受影响（模式随消息走；在跑任务收到另一模式插话的情形由 smoke-inject 覆盖）。
+  - `smoke-inject.mjs`（运行中插话，服务 3964、自带桩 3965）：`isInjectableJob` 纯函数；在跑 chat 收到插话（不另起任务、user 行 `meta.injected`、送达后回写 `deliveredAt`、模型看到「〔作者插话〕」原文与「以它为准」）；finish 后被插话救活（上一轮收尾话落成 chat 行、任务接着跑完）；写章导演层可插（`step==='agent'` 时插入、写手交稿后才送到导演、写手的所有请求都不含插话）；别的书 / 计划待批照旧新建排队；只读任务被写作插话解锁（系统提示去掉只读一节、save 落库、`payload.readOnly` 清空）；写作任务收只读插话不降级；只读零追问（写作模式对照仍追问一次）。时序同样靠桩的 `holdLane` / `waitParked` / `release`。
   - 桩开关：`SKIP_ONBOARD=1`（已开书续写）、`CHAT_FIRST=1`、`CHAT_IN_QUEUE=0`、`AGENT_MODE=1`、`PLAN_MODE=1`、`SUBAGENT=1`。带 LLM 的冒烟脚本都设 `negativeWords`（如 `['忽然']`），对齐桩的写手队列（交两段 → 被退回 → 改 → 复检 → 回执）。
 
 ## 踩坑记录（v2 仍会踩）
@@ -246,7 +249,7 @@
 25. **桩要回 HTTP 400 得回两次**：`llmOpenai.fetchSse` 遇到 400 会去掉 `stream_options` 再试一次（兼容老网关），只回一次的话第二次请求吃掉队列里的下一条、任务照样 done。冒烟里要让任务因模型调用失败而 failed，排两条 `{status: 400}`。
 26. **写手正文与目标字数差太多，`finish` 会被自检闸退回**：stub 的写手队列若到此为空，写手「说一句 `{}`」就结束——回执为空、纪要为空，后面「纪要非空」之类的断言全错。写章冒烟的 `targetWords` 要对准桩正文长度（lint：低于 60% 是 major）；两章用同一段正文还会被「接缝重复」拦下。
 27. **入书卡的建议钮是一键改章，不走聊天**（2026-12-02 已解决）：`recap.quickActions` 渲染成 `SuggestionChips`，点一下直接 `job.startRevise`（阅读页章末的 `QuickActionsBar` 同理）——只读开关只管聊天任务，管不到它们。曾试过「只读开着时不显示」（`931e59d`），最终 2026-12-02 作者决定两处都删掉（`quickActions` 参数与 `QUICK_ACTIONS` 常量一并去除），改章只剩聊天委托导演一条路。
-28. **测「消息落在模型调用进行中」要扣住模型应答**：用固定延时碰运气会飘。桩加 `holdLane`（扣住某条道的下一次应答）/ `release`，脚本 `waitParked` 后再发第二条消息。另外两处容易断言错：派写手卡与交稿卡的 `tool` 都是 `write_chapter_draft`，数「派了几次」要认 `meta.brief`；后台记忆调用也落在桩的 main 道（按身份行旁路应答），断言导演的请求时要先排除它们。
+28. **测「消息落在模型调用进行中」要扣住模型应答**：用固定延时碰运气会飘。桩加 `holdLane`（扣住某条道的下一次应答）/ `release`，脚本 `waitParked` 后再发第二条消息。另外三处容易断言错：插话送达后最后一条 user 不再是任务原文（插话文本追加在 tool_result 之后），按任务原文过滤导演请求会失效——用 `seen.slice(from)` 按道取；派写手卡与交稿卡的 `tool` 都是 `write_chapter_draft`，数「派了几次」要认 `meta.brief`；后台记忆调用也落在桩的 main 道（按身份行旁路应答），断言导演的请求时要先排除它们。
 29. **打印配置前先按值脱敏**：`settings.json` 的 `apiKeys` 是对象（键 = provider 名、值才是密钥），按键名找 `key` 一个都匹配不上——2026-12-02 真实模型抽查的子代理因此把生产 DeepSeek 密钥明文打进了一次工具输出（留在子会话记录里，只能请作者轮换密钥）。抽查 / 冒烟脚本不打印 settings.json；非要打印时对整个对象递归处理「长度 ≥ 20 的字符串值一律换成 `***`」，派子代理做真实模型抽查时把这条写进指令，并要求它汇报「任何输出都不含密钥 / apiKeys」。
 
 ## 入口
