@@ -541,7 +541,7 @@ async function runReviseJob(job: Job, signal: AbortSignal): Promise<Job | null> 
     prev?.content?.slice(-400)
   )
   const clean = stripHtmlComments(applied.next)
-  replaceChapterContent(revise.chapterId, clean, `改章任务（任务 ${job.id}）`)
+  replaceChapterContent(revise.chapterId, clean)
   // 后台按新正文重写该章纪要，并把前情梗概里涉及本章的说法更正（fire-and-forget，失败只记日志）
   noteRevisedChapter(revise.chapterId)
   // 事件时间线与人物所知同样按新正文重抽（fire-and-forget）

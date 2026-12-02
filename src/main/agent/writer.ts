@@ -146,6 +146,16 @@ export function writerTitle(raw: unknown): string {
   return t
 }
 
+/**
+ * 导演在 revise_chapter 里给的章题：去书名号 / 引号 /「第 N 章：」序号前缀后，
+ * 空、占位话、或长过 24 字都当作没给（null）。
+ */
+export function explicitChapterTitle(raw: unknown): string | null {
+  const t = cleanChapterTitle(raw).replace(CHAPTER_PREFIX, '').trim()
+  if (!t || isPlaceholderTitle(t)) return null
+  return t
+}
+
 export interface WriterInput {
   book: Book
   lineId: string

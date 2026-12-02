@@ -283,19 +283,6 @@ export interface Chapter {
   updatedAt: number
 }
 
-export interface ChapterVersion {
-  id: string
-  chapterId: string
-  content: string
-  /** 留底原因（哪类任务、任务 id） */
-  reason: string
-  wordCount: number
-  /** 旧版的章题与纪要（v6 起；更早的留底行为空 = 恢复时保持现值） */
-  title: string
-  summary: string
-  createdAt: number
-}
-
 /** 内置设定卡类别（slug）；类别可自由扩展——自定义类别建议 2-6 字中文词，空类别自动消失 */
 export type CardKind = 'geography' | 'faction' | 'history' | 'power' | 'item' | 'custom'
 

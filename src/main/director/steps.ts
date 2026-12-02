@@ -44,7 +44,7 @@ export function selfCheck(
   })
 }
 
-// ── revise：改章（局部编辑为主，整章重写为兜底；替换前旧版留底，见 store.replaceChapterContent） ──
+// ── revise：改章（局部编辑为主，整章重写为兜底；替换见 store.replaceChapterContent） ──
 
 export interface ReviseInput {
   book: Book
