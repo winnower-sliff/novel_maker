@@ -1,6 +1,21 @@
 # 任务交接板
 
-## 当前状态：空闲（2026-12-02）
+## 当前状态：进行中——运行中插入 + 删暂停 + 只读零追问（2026-12-02，开发线 `inject`，分支 `feat/inject`）
+
+- 需求（grillme 七题已裁决，详见 DECISIONS §18）：①同书有可插的在跑任务（chat，或 write 的 `step==='agent'`）时，发消息默认**插入**该任务而不新建；收尾前没看到的转追加轮绝不丢；只到导演层；②写作模式的插入可解锁在跑的只读任务，写作任务永不降级；③只读下完全不追问；④**整个移除暂停**；⑤顺带四项独立提交：`commit_chapter` 章题回执条件 bug、统一章节引用解析器（第N章 / last / 序号）、写作模式豁免条件承诺、删 `tickerStore.acts` 死代码。
+- 计划（按提交顺序）：
+  - [x] ① `fix(agent)` `d136cf3` loop.ts `commit_chapter` 的 `titleNote` 条件
+  - [x] ② `feat(agent)` `aff90c3` 章节引用解析器 `resolveChapterRef`（`read_chapter` / `revise_chapter` / `request_review` 共用）
+  - [x] ③ `fix(agent)` `29bafc6` `promiseToAct` 豁免条件承诺（`CONDITIONAL_RE`）
+  - [x] ④ `refactor(mobile)` `a6257d8` 删 `tickerStore.acts` + `job:activity`
+  - [x] ⑤ `refactor(jobs)` `2792c3f` 移除暂停（契约 / handler / jobs.ts / loop.ts / writer.ts / types.ts / deploy.mjs / backup.ts / 手机端 / smoke-readonly 重写）
+  - [x] ⑥ `feat(agent)` 运行中插话 + 只读零追问：loop.ts `Injection` / `takeInjection` / `onInjected` / `onUnlocked` / `deliver()`（送达点 = 每轮顶部 + 三处收尾返回前）、`pushUser` 保持 user/assistant 交替、`injectedBlock` 并入 task；jobs.ts `injections` map + `injectableJob` + `inject()` + `injectionHooks`；store `patchMessageMeta`；`shared/types.ts` `isInjectableJob`；`scripts/smoke-inject.mjs`（42 断言）、smoke-readonly 删「切开关」用例
+  - [x] ⑦ `feat(mobile)` 插话状态提示：`MessageRow` 插话气泡下状态行、`InputBar` `injectable` prop 与占位「（会插进当前任务）」、`Write.tsx` 用 `isInjectableJob(active)`
+  - [x] ⑧ docs（AGENTS.md 任务段 / 只读段 / 手机端 / smoke 行 / 踩坑 28、DECISIONS §18）
+  - [ ] `npm run verify` 全绿 → commit+push → 主 checkout `git merge --no-ff` → push → `worktree_remove` → 主 checkout `npm run deploy`（在用即拒绝，绝不 force）→ `npm run apk` → 清回空闲模板 → 删探针脚本 `%LOCALAPPDATA%/Temp/opencode/{jobs-probe,msg-probe,queue-probe}.mjs`
+- 下一步：⑥⑦⑧ 已全部写完且 `smoke-inject` 42/0、`smoke-readonly` 14/0、typecheck / lint / build 绿——跑 `npm run verify`（后台重定向）全绿后按拆分提交 `feat(agent): 运行中插话 + 只读零追问`（loop.ts / jobs.ts / store.ts / contract.ts / types.ts / 两个 smoke / AGENTS.md / DECISIONS.md）与 `feat(mobile): 插话状态提示`（mobile 三文件），再收线。真机验收三条：任务运行中发纠偏，气泡下出现「导演已看到」且不新建任务；只读任务运行中切回写作发「改」，导演直接动手；暂停入口消失。
+
+## 上一状态（空闲，2026-12-02）
 
 - 阅读页滚动条 + 上/下一章快捷键**已收线**（合并 `cb122ab`，手机端只改 Read.tsx，随 APK v4.12.0 上线）；连同删入书卡建议钮 + 阅读页章末改章条（合并 `414b42f`）、改章题并入 `revise_chapter` + 去掉改稿留底（`a715650`，只改主进程）、只读模式 + 暂停 / 继续 + 撤销点名闸（随 APK v4.11.0 上线），现等用户新需求；
   「候选清单」与「等作者决定」均未排期，做之前先逐项重新核实证据。生产数值见「主 checkout 关键事实」。
