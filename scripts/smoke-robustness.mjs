@@ -4,6 +4,8 @@
  *   ① 「光说不练」追问不再误伤：误触「bba」后的问句、等作者拍板的报告都不追问
  *   ② 聊天里改稿不设点名闸（2026-12-01 上线当晚即误拒正常改稿，当晚撤销）：作者本轮没有祈使词、
  *      模型调 revise_chapter 照常改成功
+ *   ③ 章节引用（2026-12-02 生产日志：模型传「第N章」被回「章节不存在」、白跑一轮 list_chapters）：
+ *      read_chapter / revise_chapter 的 chapterId 认「第N章」「last」「章题」，超范围明确拒绝
  * 须先 npm run build（打的是 dist）。
  */
 import { spawn } from 'node:child_process'
@@ -389,6 +391,62 @@ try {
     results.some((t) => t.includes('本来就叫这个名')) &&
       (await invoke('chapter:get', ch1.id)).title === '潮汐灯塔·上',
     `同名章题：ok 且「章题没变」（${results.join(' | ').slice(0, 200)}）`
+  )
+
+  // ── ⑦ 章节引用：chapterId 认「第N章」「last」「章题」，不再逼模型先 list_chapters 拿 id ──
+  // 书只有 1 章：「第 1 章」「last」、章题都指它；超范围的序号明确拒绝，不落到别的章
+  from = seen.length
+  push(
+    'main',
+    call('revise_chapter', {
+      chapterId: '第 1 章',
+      instruction: '把第 1 章改名',
+      title: '潮汐灯塔·下'
+    }),
+    call('revise_chapter', {
+      chapterId: 'last',
+      instruction: '把最新一章改名',
+      title: '潮汐灯塔·上'
+    }),
+    call('read_chapter', { chapterId: '潮汐灯塔·上' }),
+    call('read_chapter', {}),
+    call('revise_chapter', { chapterId: '第 9 章', instruction: '改第 9 章', title: '无题镇' }),
+    call('finish', { message: '改好了。' })
+  )
+  await waitJob(
+    (
+      await invoke(
+        'job:startChat',
+        book.id,
+        '把第 1 章改成潮汐灯塔·下，再把最新一章改回潮汐灯塔·上'
+      )
+    ).id,
+    '章节引用'
+  )
+  const refs = [...new Set(toolResults(mainReqs(from)))]
+  ok(
+    refs.some((t) => t.includes('已改名：第 1 章《潮汐灯塔·上》→《潮汐灯塔·下》')),
+    `revise_chapter 认「第N章」序号（${refs.find((t) => t.includes('已改名'))?.slice(0, 80)}）`
+  )
+  ok(
+    refs.some((t) => t.includes('→《潮汐灯塔·上》')),
+    `revise_chapter 认「last」（${refs.find((t) => t.includes('→《潮汐灯塔·上》'))?.slice(0, 80)}）`
+  )
+  const reads = refs.filter((t) => t.startsWith('《'))
+  ok(
+    reads.length === 1 && reads[0].startsWith('《潮汐灯塔·上》（'),
+    `read_chapter 认章题、不传 = 最新一章（${reads.map((t) => t.slice(0, 24)).join(' | ')}）`
+  )
+  const outOfRange = refs.find((t) => t.includes('超出本线的章数'))
+  ok(
+    Boolean(outOfRange) &&
+      !outOfRange.includes('无题镇') &&
+      !refs.some((t) => t.includes('章节 第 9 章 不存在')),
+    `超范围的序号明确拒绝、不落到别的章（${(outOfRange ?? '没有拒绝').slice(0, 80)}）`
+  )
+  ok(
+    (await invoke('chapter:get', ch1.id)).title === '潮汐灯塔·上',
+    '章节引用：改去改回，最终章题正确'
   )
 
   // ── ⑦ 工具参数：裸换行 / 内层引号被修复；截断不再无限重发 ──

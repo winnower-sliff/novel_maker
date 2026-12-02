@@ -30,6 +30,7 @@ import * as store from '../store.js'
 import {
   execTool,
   READ_TOOLS,
+  resolveChapterRef,
   type ToolCtx,
   type ToolInterceptor,
   type ToolResult,
@@ -196,7 +197,10 @@ export function interceptorDefs(mode: 'chapter' | 'free'): ToolDef[] {
       input_schema: {
         type: 'object',
         properties: {
-          chapterId: { type: 'string' },
+          chapterId: {
+            type: 'string',
+            description: '章节 id、「第N章」（本线有效章的位置）、章题或「last」=最新一章'
+          },
           instruction: {
             type: 'string',
             description: '改稿指令（作者的原话或你的概括，如「更狠：把打斗写实，收尾更冷」）'
@@ -269,7 +273,12 @@ export function interceptorDefs(mode: 'chapter' | 'free'): ToolDef[] {
           '审读指定章（七维报告带引文）。不传 chapterId 默认审最近一章。报告直接返回给你，向作者转述要点。',
         input_schema: {
           type: 'object',
-          properties: { chapterId: { type: 'string', description: '默认最近一章' } },
+          properties: {
+            chapterId: {
+              type: 'string',
+              description: '要审的章：章节 id、「第N章」或「last」=最新一章；不传默认最近一章'
+            }
+          },
           required: []
         }
       },
@@ -1340,11 +1349,14 @@ ${rows}
         }
       }
       case 'revise_chapter': {
-        const chapterId = String(input.chapterId ?? '')
-        const chapter = store.getChapter(chapterId)
-        if (!chapter) return { ok: false, summary: '章节不存在', data: `章节 ${chapterId} 不存在` }
-        const instruction = String(input.instruction ?? '')
         const b = store.getBook(bookId) ?? book
+        const line = store.activeLine(b)
+        const resolved = resolveChapterRef(line?.id ?? '', input.chapterId)
+        if ('problem' in resolved)
+          return { ok: false, summary: '章节不存在', data: resolved.problem }
+        const chapterId = resolved.chapter.id
+        const chapter = resolved.chapter
+        const instruction = String(input.instruction ?? '')
         // ── 章题（独立于正文改动）：只给 title（或 title + instruction、但没有 edits / brief）就是纯改章题 ──
         const rawTitle: unknown = input.title
         let renamedTitle: string | null = null
@@ -1543,8 +1555,12 @@ ${rows}
         }
       }
       case 'request_review': {
-        const chapterId = typeof input.chapterId === 'string' ? input.chapterId : undefined
-        const text = await opts.actions?.review?.(chapterId)
+        // 先把「第N章」「last」解析成确定的章：解析不了就明确拒绝，不能悄悄退回最新一章审错章
+        const line = store.activeLine(store.getBook(bookId) ?? book)
+        const resolved = resolveChapterRef(line?.id ?? '', input.chapterId ?? 'last')
+        if ('problem' in resolved)
+          return { ok: false, summary: '审读章节不存在', data: resolved.problem }
+        const text = await opts.actions?.review?.(resolved.chapter.id)
         return {
           ok: !!text,
           summary: '审读报告已出',
