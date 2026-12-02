@@ -167,7 +167,7 @@
 ### 手机端（`mobile/`）
 
 - 页面：Connect / Shelf / Onboard / BookWorkspace（写作·阅读·设定·线）/ Read / Cards / Lines / Settings，写作页拆在 `pages/write/`。连接地址在 `lib/conn.ts`（`DEFAULT_BASE_URL` = Tailscale IP:3910，连接页可改）。
-- **写作页只有对话**（2026-12-02 用户决策「这些快捷键全都删掉不需要这些功能，让ai想干嘛干嘛就行了」）：没有任何任务触发快捷入口——「写下一章 / 审读 / 全书审计」早已全对话化，入书卡上固定的改章钮（更狠 / 更柔 / 加长 / 缩短 / 重写）与自由输入框这次删掉；开章、审读、审计都经聊天委托给导演（`propose_chapter` 等意图工具）。入书卡上模型给的建议钮（`recap.quickActions` → `DoneCards.SuggestionChips`）按规格保留，`QuickActionsBar` 只剩阅读页章末在用。服务端 `job:startWrite` 等通道不动。
+- **写作页只有对话**（2026-12-02 用户决策「这些快捷键全都删掉不需要这些功能，让ai想干嘛干嘛就行了」）：没有任何任务触发快捷入口——「写下一章 / 审读 / 全书审计」早已全对话化，入书卡上固定的改章钮（更狠 / 更柔 / 加长 / 缩短 / 重写）与自由输入框这次删掉；开章、审读、审计都经聊天委托给导演（`propose_chapter` 等意图工具）。入书卡上模型给的建议钮（`recap.quickActions` → `DoneCards.SuggestionChips`）暂时保留，但它们点了会直接发起改章任务、不经聊天，所以**只读开关开着时整组不显示**（`SuggestionChips` 读 `useReadOnlyStore`）；最终去留（改成把建议发成聊天消息 / 删掉）等作者定。`QuickActionsBar` 只剩阅读页章末在用。服务端 `job:startWrite` 等通道不动。
 - **只读开关**（`lib/readonlyStore.ts` + `InputBar` 左侧的「只读」钮）：开着实心高亮（`aria-pressed`），发送时带 `readOnly:true`，输入框占位「随便问，不会改动任何内容」；手机本地记住（走 `lib/persist.ts`：APK 原生 Preferences / 浏览器 localStorage——不用 zustand 的 persist 中间件，它只写 localStorage，WebView 重启会丢），不按书存；只跟下一条消息走，不动在跑的任务。
 - **暂停 / 继续**（`StatusHead` 的在途胶囊，与原有「取消」并排）：chat 与 write 的 agent 段运行中有「暂停」，点了先显示「做完手头这一步就暂停…」（本地态），`job:update` 推来 paused 后同一位置变「继续」、取消仍可用；时间轴的 `step='paused'` 节点卡（`JobCard.PausedCard`）自己也带「继续」——胶囊随流滚走，作者停下时看的是时间轴末尾。三个文字钮的命中区都撑到 40×40（负 margin + 横向内边距）。
 - `lib/bridge.ts`：`buildApi(transport)` 跑在 fetch + 单例 `EventSource('/api/events')` 上；invoke 带 30s 超时；SSE 断成 CLOSED 后手动退避重建并派发 `nm-sse-reconnect`。
@@ -248,7 +248,7 @@
 24. **队列式桩里纯文本回复就是终轮**：主循环只在「没有 tool_use」时才把文本当最终回答结束任务——给桩排了一条 `{text}` 之后又排 `finish`，那条 `finish` 会被下一个任务吃掉、队列整体错位（表象是后面某个任务「模型没调工具」）。文本回复后面不要再排 finish；写手 `finish` 的结果也不会出现在任何后续请求里（循环到它就结束），断言「回执已交」去看章的纪要，别去 tool_result 里找。
 25. **桩要回 HTTP 400 得回两次**：`llmOpenai.fetchSse` 遇到 400 会去掉 `stream_options` 再试一次（兼容老网关），只回一次的话第二次请求吃掉队列里的下一条、任务照样 done。冒烟里要让任务因模型调用失败而 failed，排两条 `{status: 400}`。
 26. **写手正文与目标字数差太多，`finish` 会被自检闸退回**：stub 的写手队列若到此为空，写手「说一句 `{}`」就结束——回执为空、纪要为空，后面「留底带纪要」之类的断言全错。写章冒烟的 `targetWords` 要对准桩正文长度（lint：低于 60% 是 major）；两章用同一段正文还会被「接缝重复」拦下。
-27. **入书卡的建议钮是一键改章，不走聊天**：`recap.quickActions` 渲染成 `SuggestionChips`，点一下直接 `job.startRevise`（阅读页章末的 `QuickActionsBar` 同理）——只读开关只管聊天任务，管不到它们。2026-12-02 的规格把它们当「对话快捷回复」保留，实际不是；要让它受只读约束得改成把建议作为消息发给导演。
+27. **入书卡的建议钮是一键改章，不走聊天**：`recap.quickActions` 渲染成 `SuggestionChips`，点一下直接 `job.startRevise`（阅读页章末的 `QuickActionsBar` 同理）——只读开关只管聊天任务，管不到它们。2026-12-02 的规格把它们当「对话快捷回复」保留，实际不是；现行做法是只读开着时不显示（`931e59d`），要让它真正受只读约束得改成把建议作为消息发给导演。
 28. **测暂停要扣住模型应答再发暂停请求**：暂停请求落在模型调用进行中，才测得到「手头这步做完就停」；用固定延时碰运气会飘。桩加 `holdLane`（扣住某条道的下一次应答）/ `release`，脚本 `waitParked` 后再 `job:pause`。另外三处容易断言错：聊天任务带最近 12 条历史，续跑状态的 `messages` 条数要按 `historyLen` 算；派写手卡与交稿卡的 `tool` 都是 `write_chapter_draft`，数「派了几次」要认 `meta.brief`；后台记忆调用也落在桩的 main 道（按身份行旁路应答），断言导演的请求时要先排除它们。
 
 ## 入口
