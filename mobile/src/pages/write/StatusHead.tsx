@@ -71,8 +71,9 @@ export default function StatusHead({ bookId, active }: { bookId: string; active?
           : waitingToPause
             ? '做完手头这一步就暂停…'
             : runText(live)
-    // 命中区撑到 40px（负 margin 抵消占位）：胶囊看着还是一行小字，手指好点
-    const action = '-my-2.5 flex min-h-10 shrink-0 items-center text-[11px] disabled:opacity-50'
+    // 命中区撑到 40px（负 margin 抵消占位、横向补内边距）：胶囊看着还是一行小字，手指好点
+    const action =
+      '-my-2.5 flex min-h-10 min-w-10 shrink-0 items-center justify-center px-2.5 text-[11px] disabled:opacity-50'
     return (
       <div className="px-4 pt-3">
         <div className="flex items-center gap-2 rounded-full border border-orange-200 bg-orange-50 px-3.5 py-1.5">

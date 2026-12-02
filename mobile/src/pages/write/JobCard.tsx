@@ -110,21 +110,51 @@ export default function JobCard({
     )
   }
   if (step === 'cancelled') return <StaticBubble text={msg0(job)} />
-  if (step === 'paused') {
-    // 卡留在时间轴上，按任务现状说话：还在暂停中就指路，后来继续了只留一句痕迹
+  if (step === 'paused') return <PausedCard job={job} refresh={refresh} />
+  return <StaticBubble text={step} />
+}
+
+/**
+ * 暂停节点卡：任务还在暂停中时「继续」就在这张卡上——顶部的状态胶囊随流滚走，
+ * 作者停下时看的是时间轴末尾，得能在这里直接接着跑；后来继续 / 取消了只留一句痕迹
+ */
+function PausedCard({ job, refresh }: { job: Job; refresh: () => void }) {
+  const [busy, setBusy] = useState(false)
+  if (job.state !== 'paused') {
     return (
       <StaticBubble
         text={
-          job.state === 'paused'
-            ? '导演已暂停：手头这一步做完就停了。点上方胶囊里的「继续」接着做。'
-            : job.state === 'cancelled'
-              ? '（中途暂停过，后来取消了）'
-              : '（中途暂停过，后来继续了）'
+          job.state === 'cancelled' ? '（中途暂停过，后来取消了）' : '（中途暂停过，后来继续了）'
         }
       />
     )
   }
-  return <StaticBubble text={step} />
+  const resume = async () => {
+    setBusy(true)
+    try {
+      await window.api.job.resume(job.id)
+      refresh()
+    } catch (e) {
+      toastError(e, '继续失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="flex items-center gap-2 px-4 py-1.5">
+      <div className="min-w-0 flex-1 rounded-2xl rounded-tl-sm border border-orange-100 bg-orange-50 px-3.5 py-2 text-sm leading-relaxed text-stone-600">
+        导演已暂停：手头这一步做完就停了，随时可以继续。
+      </div>
+      <button
+        type="button"
+        disabled={busy}
+        className="h-10 shrink-0 rounded-xl bg-orange-600 px-3.5 text-xs font-medium text-white disabled:opacity-50"
+        onClick={() => void resume()}
+      >
+        继续
+      </button>
+    </div>
+  )
 }
 
 function msg0(job: Job): string {
