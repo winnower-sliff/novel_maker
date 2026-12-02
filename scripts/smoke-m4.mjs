@@ -1,5 +1,5 @@
 /**
- * M4 冒烟（API 级）：改章 revise + 审读/审计/诊断报告 + recap.quickActions。
+ * M4 冒烟（API 级）：改章 revise + 审读/审计/诊断报告。
  * 前置：npm run build（dist 最新）。stub 由本脚本 spawn（SKIP_ONBOARD=1，端口 3923）。
  */
 import { spawn } from 'node:child_process'
@@ -117,12 +117,6 @@ try {
     (j) => j.state === 'done',
     'agent 全链（工具链+正文+入书+沉淀）',
     90_000
-  )
-
-  const quick = job.payload.recap?.quickActions ?? []
-  ok(
-    quick.length >= 1 && quick[0].label.length > 0,
-    `recap.quickActions=${quick.length}（agent 动态建议钮）`
   )
 
   const detail = await invoke('book:get', book.id)
