@@ -161,9 +161,10 @@ export interface LoopOpts<I extends Injection = Injection> {
   ) => void
   /**
    * 改稿成功后回调（jobs.ts 注入：同一任务里多次改稿只在任务结束时各刷新一次，去抖）。
-   * 不传时改完立即刷新（纪要重写 / 梗概合并 / 事件重抽）
+   * 不传时改完立即刷新（纪要重写 / 梗概合并 / 事件重抽）。
+   * summaryFresh = 导演交了本章新纪要（已直接落库）：后台只把它并进前情梗概，不再按正文重写纪要。
    */
-  onChapterRevised?: (chapterId: string) => void
+  onChapterRevised?: (chapterId: string, opts?: { summaryFresh?: boolean }) => void
   /** 意图动作（free 模式对话驱动；jobs.ts 注入避免循环依赖） */
   actions?: {
     startChapter?: (directionHint?: string) => string
@@ -196,7 +197,7 @@ export function interceptorDefs(mode: 'chapter' | 'free'): ToolDef[] {
     {
       name: 'revise_chapter',
       description:
-        '改已有章。默认局部替换：先 read_chapter 读原文，把要改处直接给 edits（find=原文逐字引文，replace=改后文本，空串=删除；未点名处一字不动）。作者明确要求推倒重写时传 brief（整章重写的修改要求），由写作子智能体重写。只改章题时传 title（书名号和「第 N 章」序号会自动去掉；可与 edits / brief 同用，只给 title 就是纯改章题、正文不动）。只给 instruction 时由模型出改稿方案兜底，命中率不如自己给 edits。',
+        '改已有章。默认局部替换：先 read_chapter 读原文，把要改处直接给 edits（find=原文逐字引文，replace=改后文本，空串=删除；未点名处一字不动）。作者明确要求推倒重写时传 brief（整章重写的修改要求），由写作子智能体重写。只改章题时传 title（书名号和「第 N 章」序号会自动去掉；可与 edits / brief 同用，只给 title 就是纯改章题、正文不动）。改完正文顺手交 summary（按新正文写的本章新纪要，传了就直接落库、后台不再重写）；只传 summary（没有 edits / brief / title）= 只更新本章纪要、正文与章题不动。只给 instruction 时由模型出改稿方案兜底，命中率不如自己给 edits。',
       input_schema: {
         type: 'object',
         properties: {
@@ -231,6 +232,11 @@ export function interceptorDefs(mode: 'chapter' | 'free'): ToolDef[] {
             type: 'string',
             description:
               '改章题（标题）。只给 title（或 title + instruction、但没有 edits / brief）就是纯改章题：正文、纪要、字数都不动。书名号和「第 N 章」序号会自动去掉；空、占位话（未定 / 由写手拟题）、超过 24 字会被拒。要同时改正文，配合 edits 或 brief 一起给。'
+          },
+          summary: {
+            type: 'string',
+            description:
+              '改完正文后的本章新纪要，按新正文写 150-400 字（关键事件、人物状态或关系的变化、伏笔、结尾局面；30-2000 字才有效）；传了就直接落库、后台不再重写。只传 summary（没有 edits / brief / title）= 只更新本章纪要，正文与章题不动'
           },
           segment: { type: 'string', description: '可选：只给 instruction 时，限定只改这段原文' }
         },
@@ -500,7 +506,8 @@ ${chapterDiscipline}${readonlyBlock}
 - 每次工具调用都会以小卡形式给作者看，大方用。
 - 删除类工具已自动快照兜底，但删除前仍要确认作者意图。
 - 工具结果太长会被截断，需要细节就用读类工具分页看。
-- 要翻大量资料但只需要结论（摸人物关系、查伏笔现状、找前文原句）时，派 spawn_subagent 去调查——它只把最终结论带回你的上下文，省你自己的空间。日常单点查询不必派。${memoryBrief(lineId)}`
+- 要翻大量资料但只需要结论（摸人物关系、查伏笔现状、找前文原句）时，派 spawn_subagent 去调查——它只把最终结论带回你的上下文，省你自己的空间。日常单点查询不必派。
+- revise_chapter 改完正文要顺手交 summary（本章新纪要，按新正文写）——不交的话后台只会照正文重写纪要，不知道你改了什么设定；涉及设定变化的（某伏笔已废、某关系已变），再用 patch_recap 把前情梗概里被这次改稿推翻的说法改掉或删掉，不然旧说法会一直留在记忆里。${memoryBrief(lineId)}`
 }
 
 /** 调查员系统提示（fresh 会话，只读，静默执行）；身份行也是冒烟桩路由子智能体调用的依据 */
@@ -516,6 +523,9 @@ const N = '\n'
 /** read_last_draft：默认取 2000 字，一次最多 8000 字（全文回灌正是要省的开销） */
 const READ_DRAFT_DEFAULT = 2000
 const READ_DRAFT_MAX = 8000
+/** revise_chapter 的 summary（导演交的本章新纪要）长度范围：太短不成纪要，太长是把正文抄进来了 */
+const SUMMARY_MIN = 30
+const SUMMARY_MAX = 2000
 
 /**
  * 只读任务里导演还能用的工具：读类 + 看线 / 看人物详情 / 看设定类别 + 派只读调查员 + 收工。
@@ -1307,10 +1317,23 @@ ${rows}
         const chapterId = resolved.chapter.id
         const chapter = resolved.chapter
         const instruction = String(input.instruction ?? '')
+        // 导演交的新纪要：传了就直接落库，后台不再按正文重写——重写不知道导演改了什么设定，改稿后重写的纪要线上还被校对改残过
+        const summaryText = typeof input.summary === 'string' ? input.summary.trim() : ''
+        const summaryGiven = summaryText !== ''
+        if (summaryGiven && (summaryText.length < SUMMARY_MIN || summaryText.length > SUMMARY_MAX))
+          return {
+            ok: false,
+            summary: '纪要无效',
+            data: `summary 要 ${SUMMARY_MIN}–${SUMMARY_MAX} 字（现在是 ${summaryText.length} 字）：按本章正文写纪要——关键事件、人物状态或关系的变化、伏笔、结尾停在什么局面。这次没有改动任何内容，修正后重发。`
+          }
+        const rawEdits: unknown = input.edits
+        const hasEdits = Array.isArray(rawEdits) && rawEdits.length
+        const brief = typeof input.brief === 'string' ? input.brief.trim() : ''
         // ── 章题（独立于正文改动）：只给 title（或 title + instruction、但没有 edits / brief）就是纯改章题 ──
         const rawTitle: unknown = input.title
+        const hasTitle = rawTitle !== undefined && rawTitle !== null
         let renamedTitle: string | null = null
-        if (rawTitle !== undefined && rawTitle !== null) {
+        if (hasTitle) {
           const want = explicitChapterTitle(rawTitle)
           if (want === null) {
             return {
@@ -1332,20 +1355,34 @@ ${rows}
           summary: '改稿未命中原文',
           data: `修改定位失败：find 引文在原文中找不到，请重新引用原文逐字片段。${renameSuffix}`
         })
-        /** 改稿后的后台刷新：纪要重写 + 梗概合并、事件时间线重抽（fire-and-forget，失败只记日志）；jobs 层注入了去抖就交给它 */
-        const noteRevised = (): void => {
-          if (opts.onChapterRevised) opts.onChapterRevised(chapterId)
+        /** 导演交的纪要落库并通知后台：只并进前情梗概、不重写；正文没动，事件也不用重抽 */
+        const applySummary = (): void => {
+          store.updateChapterSummary(chapterId, summaryText)
+          if (opts.onChapterRevised) opts.onChapterRevised(chapterId, { summaryFresh: true })
+          else noteRevisedChapter(chapterId, { summaryFresh: true })
+        }
+        /**
+         * 改稿后的后台刷新：纪要重写 + 梗概合并、事件时间线重抽（fire-and-forget，失败只记日志）；jobs 层注入了去抖就交给它。
+         * summaryFresh = 导演交了新纪要：后台只并入、不重写
+         */
+        const noteRevised = (summaryFresh: boolean): void => {
+          if (opts.onChapterRevised) opts.onChapterRevised(chapterId, { summaryFresh })
           else {
-            noteRevisedChapter(chapterId)
+            noteRevisedChapter(chapterId, { summaryFresh })
             noteRevisedForArchive(chapterId)
           }
         }
+        /** 回执里关于纪要 / 梗概的那一句：交了 summary 就说明已落库；没交提醒后台会重写、被推翻的旧说法要自己清 */
+        const summaryNote = summaryGiven
+          ? '纪要已按你交的落库（后台不再重写），前情梗概会在后台按它更正；这次改稿推翻了哪些旧说法，用 patch_recap 把前情梗概里的对应条目改掉或删掉。'
+          : '本章纪要会在后台按新正文刷新（后台不知道你改了什么设定，改完顺手交 summary 更准）；前情梗概里涉及本章的旧说法需要你用 patch_recap 清理。'
         const apply = (applied: ReviseApplied): ToolResult => {
           const clean = stripHtmlComments(applied.next)
           const report = lintChapter(clean, { bannedWords: b.negativeWords })
           throwIfAborted()
           store.replaceChapterContent(chapterId, clean)
-          noteRevised()
+          if (summaryGiven) store.updateChapterSummary(chapterId, summaryText)
+          noteRevised(summaryGiven)
           const missed = applied.total - applied.applied
           return {
             ok: true,
@@ -1358,33 +1395,47 @@ ${rows}
                       ? `（引文在全文重复出现，共改动 ${applied.hits} 处）`
                       : ''
                   }${missed > 0 ? `；${missed} 处引文未在原文中找到` : ''}`
-            }并替换，本章纪要与前情梗概会在后台按新正文刷新。lint：${lintNote(report)}${renameSuffix}`
+            }并替换，${summaryNote}lint：${lintNote(report)}${renameSuffix}`
           }
         }
-        // 三条路径：edits 直改 → brief 整章重写（派写手）→ 只给 instruction 时由模型出改稿方案兜底
-        const rawEdits: unknown = input.edits
-        const hasEdits = Array.isArray(rawEdits) && rawEdits.length
-        const brief = typeof input.brief === 'string' ? input.brief.trim() : ''
 
-        // 纯改章题：给了 title 且没有 edits / brief（instruction 视为对改名的说明）
-        if (rawTitle !== undefined && rawTitle !== null && !hasEdits && !brief) {
-          if (renamedTitle === null) {
-            return {
-              ok: true,
-              summary: '章题没变',
-              data: `《${chapter.title}》本来就叫这个名，没有改动。`
-            }
-          }
-          const idx = store.effectiveChapters(chapter.lineId).findIndex((c) => c.id === chapterId)
-          const shared = store
-            .listLines(bookId)
-            .filter((l) => store.effectiveChapters(l.id).some((c) => c.id === chapterId)).length
+        // 只更新纪要：给了 summary、没有 edits / brief / title（instruction 视为对纪要的说明）
+        if (summaryGiven && !hasEdits && !brief && !hasTitle) {
+          applySummary()
           return {
             ok: true,
-            summary: `《${chapter.title}》改名为《${renamedTitle}》`,
-            data: `已改名：第 ${idx + 1} 章《${chapter.title}》→《${renamedTitle}》。正文与纪要没动。${
+            summary: `更新《${chapter.title}》纪要`,
+            data: `《${chapter.title}》纪要已按你交的落库，正文与章题没动；前情梗概会在后台按新纪要更正。`,
+            card: `本章纪要已更新（正文与章题没动）：\n${summaryText}`
+          }
+        }
+
+        // 纯改章题：给了 title 且没有 edits / brief（instruction 视为对改名的说明）
+        if (hasTitle && !hasEdits && !brief) {
+          let titleSummary: string
+          let data: string
+          if (renamedTitle === null) {
+            titleSummary = '章题没变'
+            data = `《${chapter.title}》本来就叫这个名，没有改动。`
+          } else {
+            const idx = store.effectiveChapters(chapter.lineId).findIndex((c) => c.id === chapterId)
+            const shared = store
+              .listLines(bookId)
+              .filter((l) => store.effectiveChapters(l.id).some((c) => c.id === chapterId)).length
+            titleSummary = `《${chapter.title}》改名为《${renamedTitle}》`
+            data = `已改名：第 ${idx + 1} 章《${chapter.title}》→《${renamedTitle}》。正文与纪要没动。${
               shared > 1 ? `这一章同时属于 ${shared} 条线，改名对各线生效。` : ''
             }`
+          }
+          if (!summaryGiven) return { ok: true, summary: titleSummary, data }
+          // 顺手交了纪要：章题之外把纪要也换了（正文照旧不动）
+          applySummary()
+          const renamed = data.replace('正文与纪要没动。', '正文没动。')
+          return {
+            ok: true,
+            summary: titleSummary,
+            data: `${renamed}${summaryNote}`,
+            card: `${renamed}\n本章纪要已按你交的更新：\n${summaryText}`
           }
         }
 
@@ -1439,14 +1490,18 @@ ${rows}
           const clean = stripHtmlComments(outcome.content)
           throwIfAborted()
           store.replaceChapterContent(chapterId, clean)
-          noteRevised()
+          if (summaryGiven) store.updateChapterSummary(chapterId, summaryText)
+          noteRevised(summaryGiven)
           return {
             ok: true,
             summary: `重写《${chapter.title}》`,
-            data: `《${chapter.title}》已按「${briefOf(instruction)}」整章重写并替换（${outcome.report.wordCount} 字，原章 ${chapter.wordCount} 字），本章纪要与前情梗概会在后台按新正文刷新。lint：${lintNote(outcome.report)}${renameSuffix}`,
-            card: `整章重写完成：现在 ${outcome.report.wordCount} 字（原章 ${chapter.wordCount} 字），本章纪要与前情梗概会在后台按新正文刷新。\n${outcome.card}`
+            data: `《${chapter.title}》已按「${briefOf(instruction)}」整章重写并替换（${outcome.report.wordCount} 字，原章 ${chapter.wordCount} 字），${summaryNote}lint：${lintNote(outcome.report)}${renameSuffix}`,
+            card: `整章重写完成：现在 ${outcome.report.wordCount} 字（原章 ${chapter.wordCount} 字），${
+              summaryGiven ? '本章纪要已按你交的落库' : '本章纪要与前情梗概会在后台按新正文刷新'
+            }。\n${outcome.card}`
           }
         }
+        // 三条路径里的最后一条：只给 instruction 时由模型出改稿方案兜底
         const segment = typeof input.segment === 'string' ? input.segment : undefined
         const plan = await genRevisePlan(
           {
