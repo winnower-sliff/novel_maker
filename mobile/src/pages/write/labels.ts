@@ -24,6 +24,7 @@ export const TOOL_LABEL: Record<string, string> = {
   patch_character_state: '更新人物状态',
   save_foreshadow: '记伏笔',
   update_book_config: '改书配置',
+  patch_recap: '改前情梗概',
   fork_line: '开新线',
   switch_line: '切线',
   delete_card: '删设定卡',
