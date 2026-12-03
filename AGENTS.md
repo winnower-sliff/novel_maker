@@ -91,10 +91,16 @@
   全部 fire-and-forget：失败只记日志并冷却 60 秒，绝不让写章任务失败；同一条线同时只跑一个合并循环。
   没有梗概（或落后于章）时，`get_write_context` / `delete_last_chapter` 之后在后台补建；删末章盖到梗概时删行待重建，不做「反合并」。
   旧的逐章压缩块（`kind=legacy`）只读保留、不再新增，仅在首次合并时当参考材料、没有 `running` 时回退注入。
-  纪要被系统校对改写（阶段三，`consolidate.ts`）后，已并进梗概的章按新纪要更正（合并请求里的「纪要已更正的章」段，不重写纪要）；
+  纪要被系统校对改写（阶段三，`consolidate.ts`）后，已并进梗概的章按新纪要更正（合并请求里的「纪要已更新的章」段，不重写纪要）；
   巩固任务时整份重建（`rebuildRunningRecap`：全部纪要 + 最近 30 章事件时间线 + 旧梗概作参考 → 新梗概，主线脉络为空 / 不足三段有内容 /
   新梗概不足旧的一半都算不合格），失败或不合格保留旧的；重建与合并同线串行，结束后把被挡下的合并接着做。
-  改稿（`revise_chapter` / `job:startRevise`）成功后同样走后台：按新正文重写该章纪要，再对梗概做增量合并。
+  改稿（`revise_chapter` / `job:startRevise`）成功后同样走后台：按新正文重写该章纪要，再对梗概做增量合并——**除非导演在 `revise_chapter` 里交了 `summary`**（2026-12-03，DECISIONS §19）：
+  `onChapterRevised(id, { summaryFresh: true })` → jobs 层去抖时按章记、同一章以最后一次为准 → `noteRevisedChapter(id, { summaryFresh })` 不进 `pendingRevisions`、改走 `pendingCorrections`
+  （与系统校对同一条路：登记 + schedule + 子线继承的章 `invalidateInherited`），后台**只并入、不重写**（重写不知道导演改了什么设定，改稿后重写的纪要线上还被校对改残）；
+  合并请求的「〔纪要已更新的章〕」段（导演改稿后交的新纪要 / 系统校对更正）指令写明「被新纪要推翻的旧说法删掉；已废的伏笔从已埋里去掉、不要挪到已回收」，有章待更正时现有梗概标题注明「可能含已被改稿推翻的旧说法」。
+  **导演还能直接改梗概**：`patch_recap` 工具（`agent/tools.ts`）→ `storyRecap.applyRecapPatch(lineId, edits)`——对 running 梗概做字面替换（`find` 全部出现都换、`replace: ''` = 删），不改覆盖范围；
+  全部命中才写、任一 `find` 不在原文里整批不写（`ok:false`「没命中原文」+ 未命中列表 + 当前梗概原文）；这条线正有合并 / 重建在跑时先排进 `pendingPatches`，那一步落库后、下一步开算前套用（`flushPatches`，
+  `run()` 每步之后与 finally、`rebuildRunningRecap` 的 finally 各查一次），套用时未命中只记日志 `[recap] 导演修改前情梗概未命中（后台已改写）：…`、不抛，排队期间换过库的批次不套；成功记 `[recap] 导演修改前情梗概：n 处（line=…）`。
   改到子线也继承的章（在分叉点之前）时，那些线的梗概行删掉，下次进入时整份重建；它们的合并恰好在跑，那步作废、下一步重算。
 - **事件时间线与人物已知清单（全书档案）**（`director/archive.ts`，阶段二）：每章入书后用 utility 槽按正文抽 3-10 条事件（类型 事件 / 关系变化 / 地点转移 / 伏笔、涉及人物、地点、一句话描述、本章原句；提示词点名必记类别——关键行动、**没名字的新出场人物**、新物件、地点转移、关系变化、伏笔、人物得知的信息），
   落 `events`（挂章节 id）；同一次产出「谁因此得知了什么」追加进人物的已知清单 `character_knowledge`（挂人物，每人上限 30 条、超出丢最旧、同一件事只记一次），以及「本章对人物表里的人用了什么称呼」积累成人物别称 `characters.aliases`。
@@ -116,7 +122,7 @@
   **它只是参考材料**：不自动改设定卡、人物状态或正文，作者保留最终决定权。
   「第 N 章」不落库，由读的一方按自己那条线的有效章序列现算。调度与梗概合并同款：fire-and-forget、失败只记日志并冷却 60 秒、同线串行、恢复过备份或章被改删则不写回；
   `archive_marks` 记每章抽取时的正文指纹——没抽过或正文改过（`noteRevisedForArchive`）的章才抽，抽过且没变不重复调模型，长书回填新的先抽（每轮至多 60 章）。
-  钩子：入书（`jobs.onChapterCommitted`）、`get_write_context` / `delete_last_chapter` 后补建、改稿后重抽——agent 改稿（`revise_chapter`）的刷新经 `LoopOpts.onChapterRevised` 交给 jobs 层**去抖**：一个任务里同一章改几次，只在任务结束（含取消、失败，`finally` 里 flush）时 `noteRevisedChapter` + `noteRevisedForArchive` 各一次，纪要重写 / 梗概合并 / 校对随之一遍（2026-12-01 实锤：第 7 章在一个聊天任务里被改 5 次、重抽 5 遍）；`job:startRevise` 一任务一改，照旧立即刷新；直接调 `runAgentLoop` 不传回调也是立即刷新。删末章时它的事件 / 所知 / 抽取记录随章级联删除。
+  钩子：入书（`jobs.onChapterCommitted`）、`get_write_context` / `delete_last_chapter` 后补建、改稿后重抽——agent 改稿（`revise_chapter`）的刷新经 `LoopOpts.onChapterRevised(id, { summaryFresh })` 交给 jobs 层**去抖**：一个任务里同一章改几次，只在任务结束（含取消、失败，`finally` 里 flush）时 `noteRevisedForArchive` + `noteRevisedChapter(id, { summaryFresh })` 各一次（纪要是否由导演交了按最后一次算），纪要重写 / 梗概合并 / 校对随之一遍（2026-12-01 实锤：第 7 章在一个聊天任务里被改 5 次、重抽 5 遍）；`job:startRevise` 一任务一改，照旧立即刷新（不传 summaryFresh）；直接调 `runAgentLoop` 不传回调也是立即刷新。删末章时它的事件 / 所知 / 抽取记录随章级联删除。
   同一章被多条线共享时，同名人物在各线的副本各记一份所知。
 - **纪要校对与巩固任务（长期记忆阶段三）**——作者保留最终决定权：任何情况下不自动改正文，设定卡 / 人物状态 / 伏笔的不一致只作为建议，系统整理的内容一律标「以正文为准」，不新增确认步骤。
   - **纪要校对**（`director/consolidate.ts`）：章节纪要是写手顺手写的，混进过正文没有的用词（「灰袍」只在纪要里）。没校对过的章（`archive_marks.summary_hash` 对不上当前纪要）由 utility 槽
@@ -163,6 +169,10 @@
     时间轴上作者看得到全过程：动笔前先上墙一张「派写手」卡（详情 = 任务简报全文，`meta.brief` = 前 120 字直接露在卡面），写手每调一个工具落一张卡（`meta.words` = 那一刻的累计字数，详情只有说明与自检结论、不带正文），交回再落一张「写手交稿」卡（字数 + 自检结论 + 纪要）。进度从动笔的 0 字报起，写手收工（含取消）清空；整章重写（`revise_chapter` 的 `brief`）同样落卡、报进度（相位 `revise`）。
     跑满轮数没交回执：用已收稿内容 + 空纪要继续；没走交稿工具、直接输出够长（≥200 字）的正文：整章收下并在回执里注明；取消沿 AbortSignal 上抛，草稿只在内存里、不入书。全文只存在主循环的 `lastDraft` 供 `commit_chapter`，章的 `meta.brief` 记任务简报。
   - `revise_chapter` 三条路径：`edits`（主智能体先 `read_chapter`，直接给「原文 → 改后」，未点名处一字不动；逐条校验，缺 replace 的整条拒，免得半截 edit 被当成删除）→ `brief`（作者明确要求推倒重写时派写作子智能体，看着原章改、不查字数）→ 只给 `instruction` 时兜底走 `genRevisePlan`。另有可选 `title`（只给 `title`、没有 edits / brief 就是纯改章题：清洗后直接改 `chapters.title`，正文 / 纪要 / 字数不动；空 / 占位话 / 超 24 字拒，同名 ok「章题没变」；可与 edits / brief 同用，先正文后章题）。
+    另有可选 `summary`（2026-12-03，DECISIONS §19；声明在 `input_schema.properties` 里）：导演交的本章新纪要（trim 后 30–2000 字，否则「纪要无效」、什么都没动）——与 edits / brief / title 同用时正文改完直接 `updateChapterSummary` 落库、`onChapterRevised(id, { summaryFresh: true })`，后台只并入前情梗概、不再重写；
+    **只传 `summary`**（没有 edits / brief / title，instruction 视为说明）= 只更新本章纪要，正文 / 章题 / 字数不动、事件不重抽；没传则照旧 `summaryFresh: false`（后台按新正文重写）。
+    回执 data：传了说「纪要已按你交的落库（后台不再重写）」并提醒用 `patch_recap` 清旧说法；没传说「本章纪要会在后台按新正文刷新（后台不知道你改了什么设定，改完顺手交 summary 更准）；前情梗概里涉及本章的旧说法需要你用 patch_recap 清理」。
+    导演系统提示的「工具纪律」带一条「revise_chapter 改完正文要顺手交 summary；涉及设定变化的，再用 `patch_recap` 把前情梗概里被这次改稿推翻的说法改掉或删掉」——真实模型遵不遵从要线上观察。
     都经 `store.replaceChapterContent` 替换旧版（不再留底），成功后的后台刷新经 `onChapterRevised` 去抖（见全书档案一节）；`job:startRevise` 无人值守链路照旧走 `genRevisePlan`（一任务一改、立即刷新）。
 - **自检与落库语义**（`lint.ts`）：书级负向词（`books.negative_words`）命中即 major，正向词只提示。save_* 工具按**部分更新**语义工作：未传的字段保持原值（详见踩坑 3）。
 - **LLM 生成只走 agent**：新写作能力一律做成 agent 工具或拦截工具；手机页面只做手动操作与只读展示（正文无编辑器）。范文库（`samples.ts`：txt 导入、书级绑定、`read_sample`）供 agent 翻阅。
@@ -214,6 +224,7 @@
   - `smoke-robustness.mjs`（智能体健壮性，服务端口 3958、自带按身份行路由的桩 3959；服务输出接管后断言日志时间戳）：追问排除（误触「bba」的问句、等作者拍板的报告不被追问；真承诺追问一次、抗议后不再追）、没点名的改稿照常执行、改章题（`revise_chapter` 只带 `title` 纯改名、正文 / 纪要 / 字数不动、无效章题被拒、同名不重复）、章节引用（`read_chapter` / `revise_chapter` 的 chapterId 认「第N章」「last」「章题」，超范围明确拒绝）、工具参数（裸换行 / 内层引号被修复照常执行、`finish` 与调查员回执被截断取前缀收尾、同一工具连续截断要求拆分且输出预算翻倍）、写手自动复检（退回 → `revise_draft` → 复检通过直接 finish；空段提交直接复检）、同任务三次改稿只重抽 / 重写一次、任务失败也刷新一次、别称过滤与存量清理、v5 库升到 v6 迁移一行不少且升级前留快照。
   - `smoke-readonly.mjs`（只读模式，服务 3962、自带桩 3963）：只读聊天里写工具与意图工具被拦且卡 / 书配置 / 队列不变、读工具与调查员照常、模型只看到 data 的拦截说明、系统提示每轮带只读一节；写作模式不受影响（模式随消息走；在跑任务收到另一模式插话的情形由 smoke-inject 覆盖）。
   - `smoke-inject.mjs`（运行中插话，服务 3964、自带桩 3965）：`isInjectableJob` 纯函数；在跑 chat 收到插话（不另起任务、user 行 `meta.injected`、送达后回写 `deliveredAt`、模型看到「〔作者插话〕」原文与「以它为准」）；finish 后被插话救活（上一轮收尾话落成 chat 行、任务接着跑完）；写章导演层可插（`step==='agent'` 时插入、写手交稿后才送到导演、写手的所有请求都不含插话）；别的书 / 计划待批照旧新建排队；只读任务被写作插话解锁（系统提示去掉只读一节、save 落库、`payload.readOnly` 清空）；写作任务收只读插话不降级；只读零追问（写作模式对照仍追问一次）。时序同样靠桩的 `holdLane` / `waitParked` / `release`。
+  - `smoke-director-cache.mjs`（导演自改派生缓存，服务 3956、自带桩 3957；后台落库靠 `node:sqlite` 只读轮询临时库，时序靠桩的 `holdMark` 扣住后台合并的应答）：`TOOL_LABEL` 含 `patch_recap`、`revise_chapter` 的 `summary` 声明在 `input_schema.properties` 里、导演系统提示带新纪律；只传 summary（纪要立即更新、正文 / 章题 / 字数不变、事件不重抽、梗概并入新纪要、合并请求带「纪要已更新的章」）、edits + summary（纪要立即等于导演的、后台梗概更新后仍是导演的、全程没调章纪要维护员）、不传 summary 照旧重写且「本章纪要：」回声被剥掉、`patch_recap` 替换 / 删除 / 未命中整批不写、合并在跑时排队到那一步结束后套用（不被合并结果覆盖）、排队期间原文被改写只记日志不抛。
   - 桩开关：`SKIP_ONBOARD=1`（已开书续写）、`CHAT_FIRST=1`、`CHAT_IN_QUEUE=0`、`AGENT_MODE=1`、`PLAN_MODE=1`、`SUBAGENT=1`。带 LLM 的冒烟脚本都设 `negativeWords`（如 `['忽然']`），对齐桩的写手队列（交两段 → 被退回 → 改 → 复检 → 回执）。
 
 ## 踩坑记录（v2 仍会踩）

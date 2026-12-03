@@ -11,7 +11,7 @@ import { snapshotDb } from '../db.js'
 import { knowledgeText, scheduleEventExtraction } from '../director/archive.js'
 import { scheduleSummaryProofread } from '../director/consolidate.js'
 import { buildWriteContext } from '../director/context.js'
-import { scheduleStoryRecap } from '../director/storyRecap.js'
+import { applyRecapPatch, type RecapPatch, scheduleStoryRecap } from '../director/storyRecap.js'
 import { chapterNoOfLabel } from '../sampleParse.js'
 import { searchProject } from '../search.js'
 import * as store from '../store.js'
@@ -500,6 +500,33 @@ export function toolDefs(): ToolDef[] {
       }
     },
     {
+      name: 'patch_recap',
+      description:
+        '直接修改前情梗概（长期记忆）里的条目：改稿推翻了旧说法（某伏笔已废、某关系已变、某事其实没发生）时用，把对应的那一截改掉或删掉（replace 传空串 = 删掉）。字面精确匹配：find 必须逐字照抄梗概原文，全部命中才写、任一没命中整批不写（会回当前梗概原文，照它再发）。这里只做点状修正，整份重建由系统巩固时做。要看梗概全文先 get_write_context。',
+      input_schema: {
+        type: 'object',
+        properties: {
+          lineId: { type: 'string', description: '可选：改哪条线的梗概，不传=当前激活线' },
+          edits: {
+            type: 'array',
+            description: '修改列表 [{find, replace}]，1–20 条，按顺序套用',
+            items: {
+              type: 'object',
+              properties: {
+                find: {
+                  type: 'string',
+                  description: '梗概原文里要改的那一截（逐字照抄，足以唯一定位；全部出现都会被换）'
+                },
+                replace: { type: 'string', description: '改后的文本，空串=删掉' }
+              },
+              required: ['find', 'replace']
+            }
+          }
+        },
+        required: ['edits']
+      }
+    },
+    {
       name: 'fork_line',
       description:
         '从某章之后开剧情新线并切入（分叉树）。设定整体拷贝到新线各自演化。大转折实验/换走法时用。开线前可 list_lines 看现有线。',
@@ -567,6 +594,13 @@ export function toolDefs(): ToolDef[] {
 
 function brief(s: string, n = 80): string {
   return s.length > n ? `${s.slice(0, n)}…` : s
+}
+
+/** patch_recap：一次最多改多少处；回给模型的梗概原文上限（改后梗概通常 1500 字上下，3000 够看全文） */
+const PATCH_MAX = 20
+const RECAP_CLIP = 3000
+function clip(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max)}…（截断）` : text
 }
 
 /** 人物名后面的别称标注：正文里叫他「船娘」时，模型才知道这里列的柳三娘就是那个人 */
@@ -1194,6 +1228,81 @@ export function execTool(name: string, input: Record<string, unknown>, ctx: Tool
         ok: true,
         summary: `改书配置`,
         data: `配置已更新：红线 ${b.redlines.length} 条 / 正向词 ${b.positiveWords.length} / 负向词 ${b.negativeWords.length} / 目标 ${b.targetWords} 字`
+      }
+    }
+    case 'patch_recap': {
+      const b = ctxBook(ctx)
+      const wanted =
+        typeof input.lineId === 'string' && input.lineId ? input.lineId : b.activeLineId
+      const line = wanted ? store.getLine(wanted) : null
+      if (!line || line.bookId !== ctx.bookId)
+        return {
+          ok: false,
+          summary: '剧情线不存在',
+          data: `没有 id 为「${wanted ?? ''}」的剧情线（或是别的书的线），用 list_lines 查。`
+        }
+      const raw = input.edits
+      if (!Array.isArray(raw) || !raw.length || raw.length > PATCH_MAX)
+        return {
+          ok: false,
+          summary: '修改列表无效',
+          data: `edits 要是 1–${PATCH_MAX} 条 {find, replace} 的数组（这次传了${
+            Array.isArray(raw) ? ` ${raw.length} 条` : '非数组'
+          }）。`
+        }
+      // 逐条校验后才写：缺 replace 的半截 edit 若按「删除」套用，等于悄悄删梗概
+      const edits: RecapPatch[] = []
+      for (const e of raw) {
+        const find = (e as { find?: unknown } | null)?.find
+        const replace = (e as { replace?: unknown } | null)?.replace
+        if (!isRecord(e) || typeof find !== 'string' || !find.trim() || typeof replace !== 'string')
+          return {
+            ok: false,
+            summary: '修改列表无效',
+            data: '每条 edit 都要同时给 find（梗概原文的非空引文）与 replace（改后文本；要删除传空串 ""）。这次没有改动任何内容，修正后重发。'
+          }
+        edits.push({ find: find.trim(), replace: replace.trim() })
+      }
+      const running = store.getRunningMemory(line.id)
+      if (!running)
+        return {
+          ok: false,
+          summary: '还没有前情梗概',
+          data: `「${line.name}」还没有前情梗概（还没有章节，或入书后还没在后台建好）。先调 get_write_context（取上下文时会在后台补建），稍后再改。`
+        }
+      // 全部命中才写、任一未命中整批不写：回没命中的与当前原文，模型照着再发
+      const miss = (missing: string[]): ToolResult => ({
+        ok: false,
+        summary: '没命中原文',
+        data: `${missing.length} 处 find 在当前前情梗概里找不到，整批没有写入：${missing
+          .map((f) => `「${brief(f, 30)}」`)
+          .join('、')}。find 必须逐字照抄梗概原文。当前梗概原文如下，照它再发：\n${clip(
+          running.content,
+          RECAP_CLIP
+        )}`
+      })
+      const missing = edits.filter((e) => !running.content.includes(e.find)).map((e) => e.find)
+      if (missing.length) return miss(missing)
+      const r = applyRecapPatch(line.id, edits)
+      if (!r.ok) return miss(r.missing)
+      const list = edits
+        .map((e) => `「${e.find}」→${e.replace ? `「${e.replace}」` : '（删除）'}`)
+        .join('\n')
+      if (r.queued)
+        return {
+          ok: true,
+          summary: '改前情梗概：已排队',
+          data: `这 ${edits.length} 处修改都已核对命中当前原文；这条线的前情梗概正在后台更新，这一步更新结束后立即套用（届时原文若已被改写则不套、只记日志）。当前梗概：\n${clip(
+            r.content,
+            RECAP_CLIP
+          )}`,
+          card: `前情梗概正在后台更新，这 ${edits.length} 处修改排在其后套用：\n${list}`
+        }
+      return {
+        ok: true,
+        summary: `改前情梗概：${r.hits} 处`,
+        data: `已改 ${r.hits} 处。改后的前情梗概：\n${clip(r.content, RECAP_CLIP)}`,
+        card: `改了 ${r.hits} 处：\n${list}`
       }
     }
     case 'list_lines': {

@@ -11,8 +11,9 @@ import { onSummaryCorrected, scheduleSummaryProofread } from './consolidate.js'
  * - 同一条线同一时刻只跑一个合并循环；循环每一步重读库，合并期间新入书的章下一步自然带上。
  * - 旧的逐章压缩块（kind=legacy）不再新增，只在首次构建时当参考材料。
  * - 「第 N 章」一律指本线有效章序列里的位置；梗概覆盖到哪用章节 id 定位（分叉线里章序号从 1 重排，不能用序号当锚）。
- * - 纪要被系统对照原文更正过（阶段三，consolidate.ts）：已并进梗概的章按新纪要更正，不重写纪要——它刚改好；
- *   巩固任务时还能整份重建（rebuildRunningRecap：全部纪要 + 事件时间线 → 新梗概，不合格保留旧的）。
+ * - 纪要被系统对照原文更正过（阶段三，consolidate.ts）、或导演改稿时交了新纪要（2026-12-03，loop.ts 的 revise_chapter summary）：
+ *   已并进梗概的章按新纪要更正，不重写纪要；巩固任务时还能整份重建（rebuildRunningRecap：全部纪要 + 事件时间线 → 新梗概，不合格保留旧的）。
+ * - 导演还能直接改梗概（applyRecapPatch，patch_recap 工具）：字面替换、全部命中才写；合并循环在跑时排队到那一步结束后套用。
  */
 
 /** 一批最多并多少章的纪要（补建长书时分批，免得一次喂太多压不好） */
@@ -129,8 +130,13 @@ function renderRecap(raw: unknown): string | null {
 const active = new Set<string>()
 const inflight = new Map<string, Promise<void>>()
 const pendingRevisions = new Map<string, Set<string>>()
-/** 纪要被系统对照原文更正的章（consolidate.ts 经 onSummaryCorrected 登记）：已并进梗概的要按新纪要更正 */
+/** 纪要被系统对照原文更正 / 导演交了新纪要的章（consolidate.ts 经 onSummaryCorrected 登记、loop.ts 经 noteRevisedChapter）：已并进梗概的要按新纪要更正 */
 const pendingCorrections = new Map<string, Set<string>>()
+/**
+ * 导演直接修改前情梗概的排队（applyRecapPatch）：这条线的合并 / 重建正拿着开算时的旧梗概，
+ * 这时写进去会被整份覆盖——先记在这里，那一步落库后、下一步开算前套用
+ */
+const pendingPatches = new Map<string, Array<{ edits: RecapPatch[]; epoch: number }>>()
 const failedAt = new Map<string, number>()
 /** 每条线被安排整份重建的次数：合并拿开算时的数对照，对不上说明这步并的是改稿前的旧材料，不写回 */
 const rebuilds = new Map<string, number>()
@@ -145,14 +151,24 @@ export function scheduleStoryRecap(lineId: string): void {
     .finally(() => {
       active.delete(lineId)
       inflight.delete(lineId)
+      // 合并中途失败 / 作废时排队的导演修改还没套：梗概仍是旧原文，现在补上（正常路径在每一步结束后已套过，这里是空的）
+      flushPatches(lineId)
     })
   inflight.set(lineId, p)
 }
 
-/** 改稿成功后调用：后台按新正文重写该章纪要，并把梗概里涉及本章的说法更正 */
-export function noteRevisedChapter(chapterId: string): void {
+/**
+ * 改稿成功后调用：后台按新正文重写该章纪要，并把梗概里涉及本章的说法更正。
+ * summaryFresh = 导演改稿时交了新纪要（revise_chapter 的 summary，已直接落库）：不让 summarizeChapter 覆盖它，
+ * 只按新纪要更正梗概（与系统校对同一条路）。
+ */
+export function noteRevisedChapter(chapterId: string, opts: { summaryFresh?: boolean } = {}): void {
   const chapter = store.getChapter(chapterId)
   if (!chapter) return
+  if (opts.summaryFresh === true) {
+    noteSummaryCorrected(chapterId)
+    return
+  }
   const set = pendingRevisions.get(chapter.lineId) ?? new Set<string>()
   set.add(chapterId)
   pendingRevisions.set(chapter.lineId, set)
@@ -198,6 +214,109 @@ function invalidateInherited(chapter: Chapter, resummarize: boolean): void {
 
 onSummaryCorrected(noteSummaryCorrected)
 
+// ── 导演直接修改前情梗概（patch_recap 工具） ─────────────────────────────────
+
+export interface RecapPatch {
+  /** 梗概原文里要改的那一截（字面精确匹配） */
+  find: string
+  /** 改后的文本；空串 = 删掉 */
+  replace: string
+}
+
+export type RecapPatchResult =
+  | { ok: true; queued: boolean; hits: number; content: string }
+  | { ok: false; missing: string[] }
+
+/**
+ * 导演直接修改本线的前情梗概：对当前 running 梗概做字面替换（find 的全部出现都换），不改覆盖范围。
+ * 全部命中才写——任一 find 不在梗概里整批不写，返回没命中的（missing）。
+ * 这条线正有合并 / 重建在跑时先排队（queued）：那一步拿的是开算时的旧梗概，这时写进去会被它整份覆盖；
+ * 等它落库后再套用，套用时未命中只记日志（flushPatches）——工具那边已经按当时的原文核对过、回过话了。
+ */
+export function applyRecapPatch(lineId: string, edits: RecapPatch[]): RecapPatchResult {
+  if (active.has(lineId)) {
+    const batches = pendingPatches.get(lineId) ?? []
+    batches.push({ edits, epoch: dbEpoch() })
+    pendingPatches.set(lineId, batches)
+    return {
+      ok: true,
+      queued: true,
+      hits: 0,
+      content: store.getRunningMemory(lineId)?.content ?? ''
+    }
+  }
+  const running = store.getRunningMemory(lineId)
+  const missing = missingPatches(running, edits)
+  if (!running || missing.length) return { ok: false, missing }
+  const { content, hits } = patchRecap(running.content, edits)
+  store.upsertRunningMemory({
+    lineId,
+    content,
+    toOrder: running.toOrder,
+    lastChapterId: running.lastChapterId
+  })
+  console.log(`[recap] 导演修改前情梗概：${hits} 处（line=${lineId.slice(0, 8)}）`)
+  return { ok: true, queued: false, hits, content }
+}
+
+/** 这批修改里不在梗概原文里的 find（空 find 也算：split('') 会把全文拆成单字） */
+function missingPatches(running: MemoryBlock | null, edits: RecapPatch[]): string[] {
+  return edits.filter((e) => !e.find || !running?.content.includes(e.find)).map((e) => e.find)
+}
+
+/** 字面替换：edits 按顺序套用，前一条改完的文本再给后一条匹配 */
+function patchRecap(content: string, edits: RecapPatch[]): { content: string; hits: number } {
+  let next = content
+  let hits = 0
+  for (const e of edits) {
+    const parts = next.split(e.find)
+    hits += parts.length - 1
+    next = parts.join(e.replace)
+  }
+  return { content: next, hits }
+}
+
+/**
+ * 把排队的导演修改套到当前梗概上：每批仍要求全部命中，未命中的只记日志、不抛（工具那边已经回过话）；
+ * 排队期间恢复过备份（库被换过）的批次不套——它是对着另一个库的梗概核对过的。
+ */
+function flushPatches(lineId: string): void {
+  const batches = pendingPatches.get(lineId)
+  if (!batches?.length) return
+  pendingPatches.delete(lineId)
+  try {
+    const epoch = dbEpoch()
+    for (const { edits, epoch: queuedAt } of batches) {
+      if (queuedAt !== epoch) {
+        console.warn('[recap] 导演修改前情梗概：排队期间库被换过，这批不套用')
+        continue
+      }
+      const running = store.getRunningMemory(lineId)
+      const missing = missingPatches(running, edits)
+      if (!running || missing.length) {
+        console.warn(
+          `[recap] 导演修改前情梗概未命中（后台已改写）：${missing
+            .map((f) => `「${clip(f, 40)}」`)
+            .join('、')}${running ? '' : '（这条线已没有前情梗概）'}`
+        )
+        continue
+      }
+      const { content, hits } = patchRecap(running.content, edits)
+      store.upsertRunningMemory({
+        lineId,
+        content,
+        toOrder: running.toOrder,
+        lastChapterId: running.lastChapterId
+      })
+      console.log(`[recap] 导演修改前情梗概：${hits} 处（line=${lineId.slice(0, 8)}）`)
+    }
+  } catch (err) {
+    console.warn(
+      `[recap] 导演修改前情梗概套用失败：${err instanceof Error ? err.message : String(err)}`
+    )
+  }
+}
+
 /** 等在跑的合并全部结束（冒烟与收尾用） */
 export function storyRecapSettled(): Promise<void> {
   return Promise.all([...inflight.values()]).then(() => undefined)
@@ -219,6 +338,8 @@ async function run(lineId: string): Promise<void> {
       await runStep(work, epoch)
       // 调模型期间恢复过备份（库被换掉）：后面的步骤都基于旧库，整轮作罢
       if (epoch !== dbEpoch()) return
+      // 合并期间排队的导演修改（patch_recap）：这一步已落库、下一步还没开算，现在套上去才不会被整份覆盖
+      flushPatches(lineId)
     }
   } catch (err) {
     failedAt.set(lineId, Date.now())
@@ -370,7 +491,13 @@ function mergeCall(work: RecapWork): {
 } {
   const parts: string[] = ['把下面这批新章节的纪要并进「前情梗概」。']
   if (work.running) {
-    parts.push(`〔现有前情梗概〕（已覆盖到第 ${work.running.toOrder} 章）\n${work.running.content}`)
+    // 有章的纪要变了（改稿 / 导演交的新纪要 / 系统校对）才提：旧梗概里涉及那些章的说法可能已被推翻
+    const stale = work.revised.length || work.corrected.length
+    parts.push(
+      `〔现有前情梗概〕（已覆盖到第 ${work.running.toOrder} 章${
+        stale ? '；可能含已被改稿推翻的旧说法，涉及下面这些章的条目以新纪要为准' : ''
+      }）\n${work.running.content}`
+    )
   }
   if (work.reference) {
     parts.push(
@@ -396,7 +523,7 @@ function mergeCall(work: RecapWork): {
   }
   if (work.corrected.length) {
     parts.push(
-      `〔纪要已更正的章〕以下章的纪要经系统对照原文更正过（原纪要里有正文没有的名字 / 数字 / 说法），以这里的新纪要为准；梗概里涉及本章的说法照新纪要改过来：\n${work.corrected
+      `〔纪要已更新的章〕（导演改稿后交的新纪要 / 系统校对更正，以这里的新纪要为准）梗概里涉及本章的说法照新纪要改过来：被新纪要推翻的旧说法删掉；已废的伏笔从已埋里去掉、不要挪到已回收。\n${work.corrected
         .map((c) => `第${c.pos}章《${c.title}》：${clip(c.summary.trim(), SUMMARY_LIMIT)}`)
         .join('\n')}`
     )
@@ -637,6 +764,8 @@ export async function rebuildRunningRecap(
     return { ok: false, chars: 0, covers: 0, changed: false, reason }
   } finally {
     active.delete(lineId)
+    // 重建期间排队的导演修改（patch_recap）：重建结果已落库（或保留了旧的），现在套上去
+    flushPatches(lineId)
     // 重建期间被挡下的合并（新章 / 改稿 / 更正登记）现在接着做；没有待办就不会调模型
     scheduleStoryRecap(lineId)
   }

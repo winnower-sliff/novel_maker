@@ -365,9 +365,10 @@ try {
   )
   const merges = recapRoleCalls()
   ok(
-    '纪要改过 → 前情梗概按新纪要更正：合并请求带「纪要已更正的章」与新纪要，不带「已改稿的章」',
+    '纪要改过 → 前情梗概按新纪要更正：合并请求带「纪要已更新的章」与新纪要，不带「已改稿的章」',
     merges.length >= 2 &&
-      merges.at(-1).user.includes('〔纪要已更正的章〕') &&
+      merges.at(-1).user.includes('〔纪要已更新的章〕') &&
+      merges.at(-1).user.includes('可能含已被改稿推翻的旧说法，涉及下面这些章的条目以新纪要为准') &&
       merges.at(-1).user.includes('第3章《灰袍人》：来人现身，站着不肯。') &&
       !merges.at(-1).user.includes('已改稿的章') &&
       !merges.at(-1).user.includes('灰袍人现身') &&
