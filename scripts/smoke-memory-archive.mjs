@@ -253,7 +253,7 @@ try {
     '新表 events / character_knowledge / archive_marks 就位',
     ['events', 'character_knowledge', 'archive_marks'].every((t) => tables.includes(t))
   )
-  ok('结构版本号升到 6', db.prepare('PRAGMA user_version').get().user_version === 6)
+  ok('结构版本号升到 7', db.prepare('PRAGMA user_version').get().user_version === 7)
   ok(
     '人物表补了别称列 aliases，存量人物起初没有别称',
     db
@@ -1566,7 +1566,7 @@ try {
       )
   )
 
-  // v3 库带着已有的档案数据升到当前版本：补别称列（v4）与纪要校对指纹（v5），一行不少，升级前再留一份快照
+  // v3 库带着已有的档案数据升到当前版本：补别称列（v4）、summary_hash / summary_prev（v5 死列）与 guide / next_guide（v7），一行不少，升级前再留一份快照
   const beforeUpgrade = {
     books: count('books'),
     lines: count('lines'),
@@ -1586,8 +1586,8 @@ try {
   raw3.close()
   const db4 = dbMod.getDb()
   ok(
-    'v3 → v6：版本号 6、别称列就位、书 / 线 / 章 / 人物 / 事件 / 所知 / 抽取记录一行不少、升级前又留了快照',
-    db4.prepare('PRAGMA user_version').get().user_version === 6 &&
+    'v3 → v7：版本号 7、别称列就位、书 / 线 / 章 / 人物 / 事件 / 所知 / 抽取记录一行不少、升级前又留了快照',
+    db4.prepare('PRAGMA user_version').get().user_version === 7 &&
       db4
         .prepare('PRAGMA table_info(characters)')
         .all()

@@ -18,13 +18,15 @@ import { dataDir } from './paths.js'
  * - character_knowledge: 人物「已知清单」（谁在哪一章得知了什么）。人物挂线（分叉时深拷贝），
  *   所以清单也挂线：分叉时只带走分叉点之前那些章带来的所知
  * - archive_marks: 每章的事件抽取记录（正文哈希）：正文没变就不再重复调模型，变了（改稿）才重抽；
- *   另记纪要校对指纹 summary_hash（长期记忆阶段三：纪要对照原文校对过没有）与校对前的旧纪要 summary_prev（留痕）
+ *   summary_hash / summary_prev 两列（阶段三的纪要校对指纹与留痕）自 2026-12-03 裁撤纪要校对起不再读写，留在表里不动
  * - characters.aliases: 人物别称（正文里对这个人的称呼，抽事件时记下、只增不删）——只是检索与简报匹配用的线索，
  *   不是人物的所知，所以整份跟着人物副本走（分叉时不按分叉点截断）
  * - books.style_profile: 文风画像（JSON；'' = 还没有）。每本书一份：确定性统计 + 模型提炼的要点，
  *   巩固任务时刷新，给写作子智能体与审读当「本书既有文风」的参照，不覆盖作者的文风设置
  * - chapter_versions: 改稿留底。每次替换章正文（agent 改稿 / 改章任务 / 恢复旧版）之前把旧版整份留下
  *   （章题 / 正文 / 纪要 + 原因），每章只留最近 30 版；挂章节 id，各线共享祖先章的留底
+ * - chapters.guide: 章节指引——写给这一章的要求（写作前的设计与改稿前追加的要求），随章行走、各线共享祖先章的指引；
+ *   lines.next_guide: 下一章要求槽——作者提前登记、还没写的那一章的要求，入书时并进那一章的指引后清空
  */
 
 let db: DatabaseSync | null = null
@@ -35,7 +37,8 @@ let db: DatabaseSync | null = null
 // 4：characters 加 aliases（人物别称）
 // 5：archive_marks 加 summary_hash / summary_prev（纪要校对指纹与旧纪要留痕），books 加 style_profile（文风画像）
 // 6：chapter_versions 加 title / summary（改稿留底：旧版的章题与纪要一并留下，可列出与恢复）
-const SCHEMA_VERSION = 6
+// 7：chapters 加 guide（章节指引：写给这一章的要求），lines 加 next_guide（下一章要求槽）
+const SCHEMA_VERSION = 7
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS books (
@@ -66,6 +69,7 @@ CREATE TABLE IF NOT EXISTS lines (
   fork_order INTEGER NOT NULL DEFAULT -1,
   name TEXT NOT NULL,
   note TEXT DEFAULT '',
+  next_guide TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL
 );
 
@@ -78,6 +82,7 @@ CREATE TABLE IF NOT EXISTS chapters (
   content TEXT DEFAULT '',
   word_count INTEGER DEFAULT 0,
   summary TEXT DEFAULT '',
+  guide TEXT NOT NULL DEFAULT '',
   meta TEXT DEFAULT '{}',
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
@@ -336,7 +341,7 @@ function migrate(d: DatabaseSync): void {
     d.exec("ALTER TABLE memories ADD COLUMN kind TEXT NOT NULL DEFAULT 'legacy'")
   if (!memCols.has('last_chapter_id'))
     d.exec("ALTER TABLE memories ADD COLUMN last_chapter_id TEXT NOT NULL DEFAULT ''")
-  // 纪要校对指纹与旧纪要留痕（长期记忆阶段三）：存量章的指纹为空 = 没校对过，后台补建时逐章校对
+  // summary_hash / summary_prev（长期记忆阶段三）：纪要校对已于 2026-12-03 裁撤，这两列不再读写，迁移留着把老库补齐
   const markCols = tableCols('archive_marks')
   if (!markCols.has('summary_hash'))
     d.exec("ALTER TABLE archive_marks ADD COLUMN summary_hash TEXT NOT NULL DEFAULT ''")
@@ -349,6 +354,11 @@ function migrate(d: DatabaseSync): void {
     d.exec("ALTER TABLE chapter_versions ADD COLUMN title TEXT NOT NULL DEFAULT ''")
   if (!versionCols.has('summary'))
     d.exec("ALTER TABLE chapter_versions ADD COLUMN summary TEXT NOT NULL DEFAULT ''")
+  // 章节指引与下一章要求槽：存量章 / 线起初都是空的
+  if (!tableCols('chapters').has('guide'))
+    d.exec("ALTER TABLE chapters ADD COLUMN guide TEXT NOT NULL DEFAULT ''")
+  if (!tableCols('lines').has('next_guide'))
+    d.exec("ALTER TABLE lines ADD COLUMN next_guide TEXT NOT NULL DEFAULT ''")
 }
 
 /** 灾难恢复快照（删书/删线前调用，D4）。VACUUM INTO 不覆盖已存在文件——文件名带时分秒，同秒冲突加序号 */

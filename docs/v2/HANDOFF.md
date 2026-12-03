@@ -1,6 +1,28 @@
 # 任务交接板
 
-## 当前状态：空闲（2026-12-03）
+## 当前状态：进行中——章节指引 + 裁纪要校对（2026-12-03）
+
+- 开发线 `chapter-guide`（分支 `feat/chapter-guide`，从 feat/v2-rebuild `d24a623` 开）；规格 = 父会话下达（DECISIONS §20）。两件事：
+  ①**章节指引**：每章一份「写给这一章的要求」（`chapters.guide`）+ 下一章要求槽（`lines.next_guide`），迁移 v7、入书种子、工具 `update_chapter_guide`、
+  读 / 注入 / 导演纪律；②**裁撤纪要校对**（`director/consolidate.ts` 整套，独立提交便于回滚）。
+- 计划（按提交拆分，每个提交自身绿）：
+  - [x] 1-A 存储：`db.ts` v7（`chapters.guide` / `lines.next_guide`）、`types.ts`、`store.ts`（`setChapterGuide` / `setNextGuide`、`insertChapter.guide`、入书后清槽）
+  - [x] 1-B 入书种子（`loop.ts` `commit_chapter`：三段非空拼接；章行 `meta` 写 `'{}'`）
+  - [x] 1-C 工具 `update_chapter_guide`（`tools.ts`：chapterId 缺省 = 槽；set / append / clear 恰好一个；1–8000 字）
+  - [x] 1-D 读（`read_chapter` 带【本章指引】、`get_write_context` 带「下一章已登记的要求」）
+  - [x] 1-E 注入（`WriterInput.guide`、`LoopOpts.chapterGuide`、`jobs.ts` task 文本、`genChapterPlan` 带槽内容、整章重写带 `chapter.guide`）
+  - [x] 1-F 导演纪律（`agentSystem` 工具纪律三条）
+  - [x] 1-H 冒烟 `scripts/smoke-chapter-guide.mjs`（服务 3960 / 桩 3966）+ 既有冒烟改 `user_version === 7`、`smoke-writer-subagent` 的 `meta.brief` 断言改按 guide
+  - [x] 1-I 文档：AGENTS.md（v7、章节指引段、read_chapter / get_write_context）、DECISIONS §20
+  - [x] 2 `feat(mobile)`：`TOOL_LABEL.update_chapter_guide = '章节指引'` + 冒烟断言
+  - [x] 3 `refactor(director)`：移除纪要校对（删 `consolidate.ts` 与全部引用；冒烟清校对用例与校对员桩；AGENTS.md 注明两列死列）
+  - [x] 4 `docs(handoff)` 本板
+  - [x] 5 `npm run verify` 29 套全绿（日志 Temp\opencodeerify-guide.log，1:22）→ push → 主 checkout `git merge --no-ff` → push → 删已合并分支（本地 + 远端；不 deploy / apk / worktree_remove）。提交链：`beabc97` feat(agent) / `7a0ec1a` feat(mobile) / `db55c14` refactor(director) / 本提交
+- **下一步**：父会话在主 checkout 部署（`npm run deploy`，主进程有改动）与出包（`npm run apk`，手机端只多一个中文标签「章节指引」）后把本板清回空闲；合并提交 hash 见主 checkout 的 git log。
+- 线上观察重点（章节指引第一次上真实模型，自动化测不出导演遵不遵从）：作者提前提要求时导演是否当场 `update_chapter_guide` 登记、改稿前是否先 `append`、
+  作者推翻旧设计时是否顺手改 / 清指引；入书种子的三段（作者交代 / 提前登记的要求 / 设计简报）是否够改稿时用。
+
+## 上一状态（空闲，2026-12-03）
 
 - 「派生缓存由导演自改」**已收线**（合并 `9a0ed9e`，电脑端已部署、随 APK v4.14.0 上线，release `b2a0286`，DECISIONS §19）；连同之前的运行中插话 + 移除暂停 + 只读零追问 + 四项顺带修复（`8901d58`，v4.13.0）、阅读页滚动条 + 上/下一章（`cb122ab`，v4.12.0）、删入书卡建议钮 + 阅读页章末改章条（`414b42f`）、改章题并入 `revise_chapter` + 去掉改稿留底（`a715650`）、只读模式 + 撤销点名闸（v4.11.0），现等用户新需求；
   「候选清单」与「等作者决定」均未排期，做之前先逐项重新核实证据。生产数值见「主 checkout 关键事实」；本轮真机验收两条见「待用户真机验收」。

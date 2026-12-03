@@ -45,7 +45,6 @@ const SIDE = [
   ['你是章纪要维护员', JSON.stringify({ summary: '林岸与老周从暗门脱身。' })],
   ['你是全书档案维护员', JSON.stringify({ events: [] })],
   ['你是人物所知记录员', JSON.stringify({ learned: [] })],
-  ['你是章纪要校对员', JSON.stringify({ fixes: [] })],
   ['你是设定巩固员', JSON.stringify({ inconsistencies: [], newCards: [] })],
   [
     '你是前情梗概重建员',

@@ -5,12 +5,12 @@ import {
   type Job,
   type JobPayload
 } from '../shared/types.js'
+import { clipGuide } from './agent/chapterGuide.js'
 import { type Injection, interceptorDefs, type LoopOpts, runAgentLoop } from './agent/loop.js'
 import { toolDefs } from './agent/tools.js'
 import { emitJob, emitJobDelta, emitJobProgress, emitMessageAppend } from './broadcast.js'
 import { noteRevisedForArchive, scheduleEventExtraction } from './director/archive.js'
 import { isQuotaError } from './director/callJson.js'
-import { scheduleSummaryProofread } from './director/consolidate.js'
 import { consolidateAfterAudit } from './director/consolidation.js'
 import {
   applyRevisePlan,
@@ -283,8 +283,8 @@ function progressRelay(jobId: string): NonNullable<LoopOpts['onProgress']> {
 }
 
 /**
- * 改稿后的后台刷新（纪要重写 / 梗概合并 / 事件重抽 / 校对）去抖：一个任务里同一章改几次，只在任务结束时各跑一次。
- * 线上实锤（2026-12-01）：第 7 章在一个聊天任务里被改了 5 次，每改一次就整章重抽 + 校对 + 合并一遍。
+ * 改稿后的后台刷新（纪要重写 / 梗概合并 / 事件重抽）去抖：一个任务里同一章改几次，只在任务结束时各跑一次。
+ * 线上实锤（2026-12-01）：第 7 章在一个聊天任务里被改了 5 次，每改一次就整章重抽 + 合并一遍。
  * 任务结束（含取消、失败）也刷新：改过的章正文确实变了，档案不能停在旧版上。
  * 同一章的纪要以最后一次为准：最后一次导演交了 summary（summaryFresh）就不重写、只并入前情梗概。
  */
@@ -336,7 +336,14 @@ async function runPlanJob(job: Job, signal: AbortSignal): Promise<Job | null> {
   const book = getBook(job.bookId)
   if (!book) throw new Error('书不存在')
   updateJob(job.id, { state: 'running', step: 'plan', watchdogAt: Date.now(), error: '' })
-  const plan = await genChapterPlan(book, job.lineId, job.payload.directionHint ?? '', signal)
+  // 作者提前登记的下一章要求（update_chapter_guide 不传 chapterId 登记的）：计划书要照它定
+  const plan = await genChapterPlan(
+    book,
+    job.lineId,
+    job.payload.directionHint ?? '',
+    signal,
+    getLine(job.lineId)?.nextGuide ?? ''
+  )
   const waiting = finishJob(job.id, {
     state: 'waiting_user',
     step: 'plan',
@@ -368,6 +375,9 @@ export function approvePlan(jobId: string, feedback?: string): Job {
 }
 
 // ── 公开 API（handlers 调用；全部入队即返回） ────────────────────────────────
+
+/** 写章任务文本里带多少字的下一章要求（全文另作为「本章指引」给写手） */
+const GUIDE_TASK_CLIP = 2000
 
 export function startWrite(bookId: string, hint?: string): Job {
   const book = getBook(bookId)
@@ -405,9 +415,16 @@ async function runAgentChapterJob(
     payload: { progress: undefined }
   })
   const chapterNo = effectiveChapters(job.lineId).length + 1
-  const task = direction.text
-    ? `写第 ${chapterNo} 章。作者给出的倾向：${direction.text}。据此定具体走向，按写章任务纪律自主完成全流程。`
-    : `写第 ${chapterNo} 章。作者没有给倾向：综合现状卡、伏笔与前文自主定走向，按写章任务纪律自主完成全流程。`
+  // 作者提前登记的下一章要求：进任务文本，也作为「本章指引」带给写手；入书时种进这一章的章节指引
+  const guide = (getLine(job.lineId)?.nextGuide ?? '').trim()
+  const guideNote = guide
+    ? `作者提前登记的要求：${clipGuide(guide, GUIDE_TASK_CLIP)}写这一章必须照办。`
+    : ''
+  const task =
+    (direction.text
+      ? `写第 ${chapterNo} 章。作者给出的倾向：${direction.text}。据此定具体走向，按写章任务纪律自主完成全流程。`
+      : `写第 ${chapterNo} 章。作者没有给倾向：综合现状卡、伏笔与前文自主定走向，按写章任务纪律自主完成全流程。`) +
+    guideNote
   // 计划模式下 direction.text = 已批准的计划 + 作者补充：作为「本章计划」交给写作子智能体；否则是作者对本章的倾向
   const planMode = Boolean(book.planMode)
   const revisions = revisionSink()
@@ -420,6 +437,7 @@ async function runAgentChapterJob(
       mode: 'chapter',
       chapterDirection: planMode ? '' : direction.text,
       chapterPlan: planMode ? direction.text : undefined,
+      chapterGuide: guide || undefined,
       tools: [...toolDefs(), ...interceptorDefs('chapter')],
       signal,
       onDelta: chatSaver(job.id),
@@ -445,10 +463,9 @@ async function runAgentChapterJob(
         })
         const b2 = getBook(job.bookId)
         if (b2) {
-          // 前情梗概后台合并 + 事件时间线后台抽取 + 纪要后台校对（都 fire-and-forget：失败只记日志，绝不让写章任务受影响）
+          // 前情梗概后台合并 + 事件时间线后台抽取（都 fire-and-forget：失败只记日志，绝不让写章任务受影响）
           scheduleStoryRecap(job.lineId)
           scheduleEventExtraction(job.lineId)
-          scheduleSummaryProofread(job.lineId)
           const n = effectiveChapters(job.lineId).length
           if (n > 0 && n % 8 === 0) maybeQueueAudit(job.bookId, job.lineId)
         }

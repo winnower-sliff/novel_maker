@@ -60,7 +60,6 @@ const SIDE = [
   ['你是章纪要维护员', JSON.stringify({ summary: '【改稿后】林岸与老周从暗门脱身。' })],
   [ARCHIVE_MARK, JSON.stringify({ events: [] })],
   ['你是人物所知记录员', JSON.stringify({ learned: [] })],
-  ['你是章纪要校对员', JSON.stringify({ fixes: [] })],
   ['你是设定巩固员', JSON.stringify({ inconsistencies: [], newCards: [] })],
   [
     '你是前情梗概重建员',
@@ -446,9 +445,12 @@ try {
     refs.some((t) => t.includes('→《潮汐灯塔·上》')),
     `revise_chapter 认「last」（${refs.find((t) => t.includes('→《潮汐灯塔·上》'))?.slice(0, 80)}）`
   )
-  const reads = refs.filter((t) => t.startsWith('《'))
+  // read_chapter 的结果：这一章有章节指引（入书时种下的简报）时正文前多一段【本章指引】，其后才是《章题》（N字）
+  const reads = refs.filter((t) => t.startsWith('【本章指引】') || t.startsWith('《'))
   ok(
-    reads.length === 1 && reads[0].startsWith('《潮汐灯塔·上》（'),
+    reads.length === 1 &&
+      reads[0].startsWith('【本章指引】\n## 写作时的设计简报\n') &&
+      reads[0].includes('\n\n《潮汐灯塔·上》（'),
     `read_chapter 认章题、不传 = 最新一章（${reads.map((t) => t.slice(0, 24)).join(' | ')}）`
   )
   const outOfRange = refs.find((t) => t.includes('超出本线的章数'))
@@ -906,9 +908,9 @@ B. 只清「这xxx」
     .all()
     .map((c) => c.name)
   ok(
-    db.prepare('PRAGMA user_version').get().user_version === 6 &&
+    db.prepare('PRAGMA user_version').get().user_version === 7 &&
       ['title', 'summary'].every((c) => cols.includes(c)),
-    'v5 → v6：版本号 6，chapter_versions 补 title / summary'
+    'v5 → v7：版本号 7，chapter_versions 补 title / summary'
   )
   const oldRow = db.prepare('SELECT * FROM chapter_versions WHERE id = ?').get('v-old')
   ok(

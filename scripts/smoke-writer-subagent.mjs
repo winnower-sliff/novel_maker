@@ -97,8 +97,6 @@ const SIDE = [
   ],
   // 已知清单补问（整章没抽到「得知」时追加的一次后台调用）：回空即可
   ['你是人物所知记录员', JSON.stringify({ learned: [] })],
-  // 纪要对照原文校对（阶段三，入书后与取写作上下文后的后台调用）：这套只验主链路，纪要不动
-  ['你是章纪要校对员', JSON.stringify({ fixes: [] })],
   // 巩固任务（阶段三，审计出完报告后）：这套不跑审计，回空即可
   ['你是设定巩固员', JSON.stringify({ inconsistencies: [], newCards: [] })],
   // 巩固时整份重建前情梗概（阶段三）：给一份合格的（主线脉络非空、至少三段有内容）
@@ -400,7 +398,10 @@ try {
   const ch1 = await invoke('chapter:get', detail.chapters[0].id)
   ok(ch1.title === '潮汐灯塔' && ch1.content === DRAFT_FIXED, '正文=三段累计后去掉三处「忽然」')
   ok(ch1.summary === RECEIPT_SUMMARY, `纪要缺省用写手回执里的（${ch1.summary}）`)
-  ok(ch1.meta?.brief === GOOD_BRIEF, '章的 meta 记下主智能体给的任务简报')
+  ok(
+    ch1.guide.includes(`## 写作时的设计简报\n${GOOD_BRIEF}`) && JSON.stringify(ch1.meta) === '{}',
+    '主智能体给的任务简报种进章的章节指引（meta 不再写 brief / direction）'
+  )
   ok(jobA.payload.recap?.summary === RECEIPT_SUMMARY, 'recap.summary 同样来自回执')
 
   const rows = await invoke('message:list', book.id)

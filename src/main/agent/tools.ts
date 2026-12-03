@@ -9,12 +9,12 @@ import type {
 } from '../../shared/types.js'
 import { snapshotDb } from '../db.js'
 import { knowledgeText, scheduleEventExtraction } from '../director/archive.js'
-import { scheduleSummaryProofread } from '../director/consolidate.js'
 import { buildWriteContext } from '../director/context.js'
 import { applyRecapPatch, type RecapPatch, scheduleStoryRecap } from '../director/storyRecap.js'
 import { chapterNoOfLabel } from '../sampleParse.js'
 import { searchProject } from '../search.js'
 import * as store from '../store.js'
+import { appendGuide, clipGuide, GUIDE_MAX } from './chapterGuide.js'
 import { evidenceInText } from './evidence.js'
 
 /**
@@ -170,7 +170,7 @@ export function toolDefs(): ToolDef[] {
     {
       name: 'read_chapter',
       description:
-        '读一章正文。chapterId 认章节 id、「第N章」（本线有效章的位置）、章题或「last」=最新一章，不传=最新一章。默认从头截 6000 字；q=关键词定位读（跳到命中处读前后文，找原句/查接缝用）；from=从第几字起读；需要全文传 full:true。',
+        '读一章正文。chapterId 认章节 id、「第N章」（本线有效章的位置）、章题或「last」=最新一章，不传=最新一章。这一章有章节指引（写作前定下的设计与作者对这一章的要求）时正文前面带【本章指引】——改稿以它为准，作者本次明确推翻的除外。默认从头截 6000 字；q=关键词定位读（跳到命中处读前后文，找原句/查接缝用）；from=从第几字起读；需要全文传 full:true。',
       input_schema: {
         type: 'object',
         properties: {
@@ -276,7 +276,7 @@ export function toolDefs(): ToolDef[] {
     {
       name: 'get_write_context',
       description:
-        '取写作简报（钉选设定+前情梗概+人物现状+未闭合伏笔+最近事件+最近8章细记+上一章结尾；还没有前情梗概时给旧的压缩摘要）。动笔前必读；涉及书里已发生的事先查它再回答。',
+        '取写作简报（钉选设定+前情梗概+人物现状+未闭合伏笔+最近事件+最近8章细记+上一章结尾；还没有前情梗概时给旧的压缩摘要；作者提前为下一章登记了要求时多一节「下一章已登记的要求」，写新章前必看）。动笔前必读；涉及书里已发生的事先查它再回答。',
       input_schema: { type: 'object', properties: {} }
     },
     {
@@ -524,6 +524,27 @@ export function toolDefs(): ToolDef[] {
           }
         },
         required: ['edits']
+      }
+    },
+    {
+      name: 'update_chapter_guide',
+      description:
+        '章节指引：每章一份「写给这一章的要求」——动笔前定下的设计与作者对这一章的要求。写手写这一章时带着它，read_chapter 也会带回它，免得写到后期忘了很久之前为某一章定的设计。两种目标：传 chapterId（章节 id /「第N章」/ 章题 /「last」）= 改那一章的指引；不传 = 本线「下一章」的要求槽（作者提前为还没写的章提的要求：写下一章时自动带给写手，入书后并进那一章的指引）。三种改法三选一：append 在末尾加一段（作者追加要求）、set 整体替换（重写这份指引）、clear:true 清空。用法：作者对还没写的章提了要求而这次不动笔 → 当场 append 到槽里，别只留在聊天里；改稿前作者提的新要求先 append 进该章指引再动手；作者推翻了旧设计就顺手改 / 清那份指引。单次 1-8000 字，指引全文上限 8000 字。',
+      input_schema: {
+        type: 'object',
+        properties: {
+          chapterId: {
+            type: 'string',
+            description:
+              '要改哪一章的指引：章节 id、「第N章」（本线有效章的位置）、章题或「last」=最新一章；不传 = 本线「下一章」的要求槽'
+          },
+          set: { type: 'string', description: '整体替换成这段（1-8000 字）' },
+          append: {
+            type: 'string',
+            description: '在末尾加一段（1-8000 字）；与末段完全相同则不重复加'
+          },
+          clear: { type: 'boolean', description: 'true = 清空这份指引' }
+        }
       }
     },
     {
@@ -796,10 +817,12 @@ export function execTool(name: string, input: Record<string, unknown>, ctx: Tool
           : start > 0
             ? `${c.content.slice(start, start + 6000)}${N}…（第 ${start + 1}-${start + 6000} 字；继续往后传 from:${start + 6000}）`
             : `${c.content.slice(0, 6000)}${N}…（截断，需要全文传 full:true 或 from:6000 续读）`
+      // 这一章有章节指引就带在正文前面：改稿时以它为准（作者本次明确推翻的除外）
+      const guideBlock = c.guide.trim() ? `【本章指引】\n${clipGuide(c.guide.trim())}${N}${N}` : ''
       return {
         ok: true,
         summary: `读《${c.title}》${loc ? '片段' : ''}`,
-        data: `《${c.title}》（${c.wordCount}字）${loc}${N}${body}`
+        data: `${guideBlock}《${c.title}》（${c.wordCount}字）${loc}${N}${body}`
       }
     }
     case 'list_cards': {
@@ -945,11 +968,9 @@ export function execTool(name: string, input: Record<string, unknown>, ctx: Tool
     case 'get_write_context': {
       const { book, lineId } = ctxLine(ctx)
       const data = writeContextOf(book, lineId)
-      // 本线还没有前情梗概 / 事件时间线（或落后于章、或改过稿）：后台补建/补跑一次，不动这次返回的内容；
-      // 没校对过的纪要也在后台补校（每轮至多 20 章）
+      // 本线还没有前情梗概 / 事件时间线（或落后于章、或改过稿）：后台补建/补跑一次，不动这次返回的内容
       scheduleStoryRecap(lineId)
       scheduleEventExtraction(lineId)
-      scheduleSummaryProofread(lineId)
       return { ok: true, summary: '取写作上下文', data }
     }
     case 'search_project': {
@@ -1304,6 +1325,77 @@ export function execTool(name: string, input: Record<string, unknown>, ctx: Tool
         data: `已改 ${r.hits} 处。改后的前情梗概：\n${clip(r.content, RECAP_CLIP)}`,
         card: `改了 ${r.hits} 处：\n${list}`
       }
+    }
+    case 'update_chapter_guide': {
+      const { lineId } = ctxLine(ctx)
+      // 「第 N 章」按这一章所在线的有效章序列算（按 id 直达的章可以在别的线上）
+      const positionOf = (chapter: Chapter): number =>
+        store.effectiveChapters(chapter.lineId).findIndex((c) => c.id === chapter.id) + 1
+      const ref = input.chapterId
+      const resolved = typeof ref === 'string' && ref.trim() ? resolveChapterRef(lineId, ref) : null
+      if (resolved && 'problem' in resolved)
+        return { ok: false, summary: '章节不存在', data: resolved.problem }
+      const chapter = resolved ? resolved.chapter : null
+      const label = chapter ? `第 ${positionOf(chapter)} 章《${chapter.title}》` : '下一章'
+      const current = chapter ? chapter.guide : (store.getLine(lineId)?.nextGuide ?? '')
+      const write = (text: string): void => {
+        if (chapter) store.setChapterGuide(chapter.id, text)
+        else store.setNextGuide(lineId, text)
+      }
+      const setGiven = typeof input.set === 'string'
+      const appendGiven = typeof input.append === 'string'
+      const clear = input.clear === true
+      const decline = (data: string): ToolResult => refuse('章节指引没有改', data)
+      if (Number(setGiven) + Number(appendGiven) + Number(clear) !== 1)
+        return decline(
+          'set / append / clear 必须恰好传一个：append=在末尾加一段（作者追加要求），set=整体替换，clear=true=清空。'
+        )
+      const lengthProblem = (text: string): string | null =>
+        !text
+          ? '内容不能是空白：写清对这一章的要求。'
+          : text.length > GUIDE_MAX
+            ? `这段有 ${text.length} 字，超过上限 ${GUIDE_MAX} 字：只留必须照办的要求，长的话分几次 append。`
+            : null
+      /** 改完的回执：目标 + 操作 + 改后全文给模型；改动片段给作者 */
+      const done = (next: string, action: string, card: string): ToolResult => ({
+        ok: true,
+        summary: `章节指引（${label}）：${action}`,
+        data: `${label}的章节指引${action}（现在 ${next.length} 字）。当前全文：\n${
+          next.trim() ? clipGuide(next.trim()) : '（空）'
+        }`,
+        card
+      })
+      if (clear) {
+        write('')
+        return done(
+          '',
+          '已清空',
+          current.trim()
+            ? `已清空。原来的指引：\n${current.trim()}`
+            : '已清空（这份指引本来就是空的）。'
+        )
+      }
+      const text = ((setGiven ? input.set : input.append) as string).replaceAll('\r\n', '\n').trim()
+      const problem = lengthProblem(text)
+      if (problem) return decline(problem)
+      if (setGiven) {
+        write(text)
+        return done(text, '已整体替换', `改成：\n${text}`)
+      }
+      const appended = appendGuide(current, text)
+      if (appended === 'duplicate')
+        return {
+          ok: true,
+          summary: `章节指引（${label}）：已有`,
+          data: `${label}的章节指引末段已经是这段，没有重复追加。当前全文：\n${clipGuide(current)}`,
+          card: `末段已经是这段，没有重复追加：\n${text}`
+        }
+      if (appended === 'too_long')
+        return decline(
+          `追加后会有 ${current.trim().length + 2 + text.length} 字，超过上限 ${GUIDE_MAX} 字：先 set 精简现有指引，或把这段缩短。`
+        )
+      write(appended)
+      return done(appended, '已追加一段', `追加：\n${text}`)
     }
     case 'list_lines': {
       const b = ctxBook(ctx)

@@ -23,6 +23,7 @@ import { noteRevisedChapter } from '../director/storyRecap.js'
 import { lintChapter, stripHtmlComments } from '../lint.js'
 import { salvageTruncatedString } from '../llmOpenai.js'
 import * as store from '../store.js'
+import { chapterGuideSeed } from './chapterGuide.js'
 import {
   execTool,
   READ_TOOLS,
@@ -105,6 +106,11 @@ export interface LoopOpts<I extends Injection = Injection> {
   chapterDirection?: string
   /** 计划模式下作者已批准的本章计划：进写作子智能体的记忆简报 */
   chapterPlan?: string
+  /**
+   * 作者提前登记的下一章要求（lines.next_guide，jobs.ts 开跑时读出来）：进任务文本与写作子智能体的「本章指引」；
+   * 入书时与作者交代、任务简报一起种进这一章的章节指引（chapters.guide）
+   */
+  chapterGuide?: string
   /** 对话历史（ChatMessage 文本投影；写章任务通常为空） */
   history: ChatMessage[]
   /** agent 可用工具（含拦截工具的 ToolDef） */
@@ -507,6 +513,8 @@ ${chapterDiscipline}${readonlyBlock}
 - 删除类工具已自动快照兜底，但删除前仍要确认作者意图。
 - 工具结果太长会被截断，需要细节就用读类工具分页看。
 - 要翻大量资料但只需要结论（摸人物关系、查伏笔现状、找前文原句）时，派 spawn_subagent 去调查——它只把最终结论带回你的上下文，省你自己的空间。日常单点查询不必派。
+- 章节指引（update_chapter_guide）是每章一份「写给这一章的要求」，写手写这一章时带着它、read_chapter 也会带回它——别让作者的要求只留在聊天里被忘掉：作者对还没写的章提了要求而这次不动笔，当场 update_chapter_guide（不传 chapterId）登记为下一章要求；写新章先看 get_write_context 的「下一章已登记的要求」。
+- 改稿前作者提的新要求，先 update_chapter_guide 的 append 进该章指引再动手；作者推翻了旧设计，顺手改 / 清那份指引。read_chapter 带回的本章指引是改稿的依据（作者本次明确推翻的除外）。
 - revise_chapter 改完正文要顺手交 summary（本章新纪要，按新正文写）——不交的话后台只会照正文重写纪要，不知道你改了什么设定；涉及设定变化的（某伏笔已废、某关系已变），再用 patch_recap 把前情梗概里被这次改稿推翻的说法改掉或删掉，不然旧说法会一直留在记忆里。${memoryBrief(lineId)}`
 }
 
@@ -775,7 +783,7 @@ export async function runAgentLoop<I extends Injection = Injection>(
   // 写章会话内暂存的最近一稿（commit_chapter / read_last_draft 用）：全文只在这里，不回灌给主智能体
   let lastDraft: {
     title: string
-    /** 主智能体给写手的任务简报（入书时存进章的 meta） */
+    /** 主智能体给写手的任务简报（入书时种进章的章节指引） */
     brief: string
     content: string
     report: LintReport
@@ -1202,6 +1210,7 @@ ${rows}
           direction: opts.chapterDirection,
           plan: opts.chapterPlan,
           targetWords,
+          guide: opts.chapterGuide,
           styleRefs: styleRefs || undefined,
           signal,
           onProgress: opts.onProgress
@@ -1276,16 +1285,21 @@ ${rows}
         const wanted = cleanChapterTitle(input.title)
         const override = wanted && !isPlaceholderTitle(wanted) ? wanted : ''
         const title = override || lastDraft.title
+        // 章节指引的种子：作者交代（已批准的计划 / 倾向）+ 作者提前登记的要求 + 这次的任务简报。
+        // 登记的要求取此刻槽里的最新值而不是开跑时的快照——写章途中导演还可能往槽里追加，入书后槽就清空了，
+        // 用快照会把后登记的那部分丢掉。章行的 meta 不再写 brief / direction（全仓没有读者），留 '{}'
         const chapter = store.insertChapter({
           lineId: line.id,
           parentChapterId: prev?.id ?? '',
           title,
           content: clean,
           summary: '',
-          meta: {
-            direction: { source: 'free', text: opts.task.slice(0, 500) },
-            brief: lastDraft.brief.slice(0, 2000)
-          }
+          guide: chapterGuideSeed({
+            author: opts.chapterPlan || opts.chapterDirection,
+            registered: store.getLine(line.id)?.nextGuide ?? '',
+            brief: lastDraft.brief
+          }),
+          meta: {}
         })
         // 纪要缺省用写手回执里的
         const summary = String(input.summary ?? '').trim() || lastDraft.receipt.summary
@@ -1317,7 +1331,7 @@ ${rows}
         const chapterId = resolved.chapter.id
         const chapter = resolved.chapter
         const instruction = String(input.instruction ?? '')
-        // 导演交的新纪要：传了就直接落库，后台不再按正文重写——重写不知道导演改了什么设定，改稿后重写的纪要线上还被校对改残过
+        // 导演交的新纪要：传了就直接落库，后台不再按正文重写——重写不知道导演改了什么设定，改稿后重写的纪要曾被（已裁撤的）纪要校对改残过
         const summaryText = typeof input.summary === 'string' ? input.summary.trim() : ''
         const summaryGiven = summaryText !== ''
         if (summaryGiven && (summaryText.length < SUMMARY_MIN || summaryText.length > SUMMARY_MAX))
@@ -1466,12 +1480,13 @@ ${rows}
         if (brief) {
           const tooLong = briefTooLong(brief)
           if (tooLong) return { ok: false, summary: '重写要求不合格', data: tooLong }
-          // 重写不查字数（加长/缩短都是常见的改稿要求），写手看着原章改
+          // 重写不查字数（加长/缩短都是常见的改稿要求），写手看着原章改；这一章的章节指引（当初的设计 + 之后追加的要求）一并带上
           sayDispatch(opts, name, `重写《${chapter.title}》`, brief)
           const writer = createWriter({
             book: b,
             lineId: chapter.lineId,
             brief,
+            guide: chapter.guide,
             original: chapter,
             targetWords: 0,
             signal,

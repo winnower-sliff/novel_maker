@@ -1,9 +1,11 @@
 import type { Book, Card, Character, StatusCard, StoryEvent } from '../../shared/types.js'
+import { GUIDE_CLIP } from '../agent/chapterGuide.js'
 import { pickRelated, type RelatedMemory } from '../search.js'
 import {
   activeLine,
   effectiveChapters,
   getBook,
+  getLine,
   getRunningMemory,
   listCards,
   listCharacters,
@@ -252,9 +254,16 @@ export function buildStoryBrief(_book: Book, lineId: string, focus: BriefFocus =
   return sections.join('\n\n')
 }
 
-/** 写作上下文（get_write_context 工具与各步骤 prompt 用）= 不带本章 focus 的通用简报 */
+/**
+ * 写作上下文（get_write_context 工具与各步骤 prompt 用）= 不带本章 focus 的通用简报
+ * + 作者提前为下一章登记的要求（lines.next_guide，update_chapter_guide 不传 chapterId 登记的）：写新章前必看
+ */
 export function buildWriteContext(_book: Book, lineId: string): string {
-  return buildStoryBrief(_book, lineId)
+  const brief = buildStoryBrief(_book, lineId)
+  const nextGuide = getLine(lineId)?.nextGuide.trim() ?? ''
+  return nextGuide
+    ? `${brief}\n\n## 下一章已登记的要求（作者提前登记的，写下一章必须照办）\n${clip(nextGuide, GUIDE_CLIP)}`
+    : brief
 }
 
 function plannedOrderText(

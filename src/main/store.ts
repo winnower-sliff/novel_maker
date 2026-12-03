@@ -64,6 +64,7 @@ function rowToLine(r: Record<string, unknown>): StoryLine {
     forkOrder: Number(r.fork_order ?? -1),
     name: r.name as string,
     note: (r.note as string) ?? '',
+    nextGuide: (r.next_guide as string) ?? '',
     createdAt: r.created_at as number
   }
 }
@@ -78,6 +79,7 @@ function rowToChapter(r: Record<string, unknown>): Chapter {
     content: (r.content as string) ?? '',
     wordCount: (r.word_count as number) ?? 0,
     summary: (r.summary as string) ?? '',
+    guide: (r.guide as string) ?? '',
     meta: JSON.parse((r.meta as string) || '{}') as ChapterMeta,
     createdAt: r.created_at as number,
     updatedAt: r.updated_at as number
@@ -595,13 +597,14 @@ export function previousChapter(lineId: string): Chapter | null {
   return list.length ? (list[list.length - 1] as Chapter) : null
 }
 
-/** 入书（W4）：finalize 步落库 */
+/** 入书（W4）：finalize 步落库。guide = 这一章的章节指引（入书时由 commit_chapter 拼好的种子）；入书后清空本线的下一章要求槽 */
 export function insertChapter(input: {
   lineId: string
   parentChapterId: string
   title: string
   content: string
   summary: string
+  guide?: string
   meta: ChapterMeta
 }): Chapter {
   const db = getDb()
@@ -612,8 +615,8 @@ export function insertChapter(input: {
     .get(input.lineId) as { m: number | null }
   const orderNo = (max.m ?? 0) + 1
   db.prepare(
-    `INSERT INTO chapters (id, line_id, parent_chapter_id, order_no, title, content, word_count, summary, meta, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO chapters (id, line_id, parent_chapter_id, order_no, title, content, word_count, summary, guide, meta, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     id,
     input.lineId,
@@ -623,12 +626,29 @@ export function insertChapter(input: {
     input.content,
     countWords(input.content),
     input.summary,
+    input.guide ?? '',
     JSON.stringify(input.meta),
     now,
     now
   )
   indexChapterContent(id, input.content)
+  // 槽里的要求已经种进这一章的指引：槽留给再下一章
+  db.prepare('UPDATE lines SET next_guide = ? WHERE id = ?').run('', input.lineId)
   return getChapter(id) as Chapter
+}
+
+/** 改一章的章节指引（update_chapter_guide 工具）：正文 / 纪要 / 字数不动 */
+export function setChapterGuide(chapterId: string, text: string): Chapter | null {
+  getDb()
+    .prepare('UPDATE chapters SET guide = ?, updated_at = ? WHERE id = ?')
+    .run(text, Date.now(), chapterId)
+  return getChapter(chapterId)
+}
+
+/** 改一条线的下一章要求槽（update_chapter_guide 不传 chapterId）：各线各自一个槽 */
+export function setNextGuide(lineId: string, text: string): StoryLine | null {
+  getDb().prepare('UPDATE lines SET next_guide = ? WHERE id = ?').run(text, lineId)
+  return getLine(lineId)
 }
 
 /**
@@ -1155,52 +1175,6 @@ export function unarchivedChapters(chapters: Chapter[]): Chapter[] {
     ).map((r) => [r.chapter_id, r.content_hash])
   )
   return chapters.filter((c) => marks.get(c.id) !== contentHash(c.content))
-}
-
-/** 还没校对过、或纪要改过的章（纪要指纹对不上）：后台的纪要校对就补这些 */
-export function unproofreadChapters(chapters: Chapter[]): Chapter[] {
-  if (!chapters.length) return []
-  const marks = new Map(
-    (
-      getDb().prepare('SELECT chapter_id, summary_hash FROM archive_marks').all() as {
-        chapter_id: string
-        summary_hash: string
-      }[]
-    ).map((r) => [r.chapter_id, r.summary_hash])
-  )
-  return chapters.filter((c) => marks.get(c.id) !== contentHash(c.summary))
-}
-
-/**
- * 记下「这一章的纪要已对照原文校对过」。改写过时把改写前的纪要留痕在 summary_prev（没改写就不动它）；
- * 还没有抽取记录的章顺带建行，正文指纹留空 = 还没抽事件，unarchivedChapters 照旧认得出。
- */
-export function markSummaryProofread(chapterId: string, summaryHash: string, previous = ''): void {
-  getDb()
-    .prepare(
-      `INSERT INTO archive_marks (chapter_id, content_hash, at, summary_hash, summary_prev) VALUES (?, '', 0, ?, ?)
-       ON CONFLICT(chapter_id) DO UPDATE SET summary_hash = excluded.summary_hash,
-         summary_prev = CASE WHEN excluded.summary_prev != '' THEN excluded.summary_prev ELSE archive_marks.summary_prev END`
-    )
-    .run(chapterId, summaryHash, previous)
-}
-
-/** 纪要对照原文改写：只改 summary、正文不动，同一事务里记下校对指纹与旧纪要 */
-export function applySummaryProofread(chapterId: string, summary: string, previous: string): void {
-  const db = getDb()
-  db.exec('BEGIN')
-  try {
-    db.prepare('UPDATE chapters SET summary = ?, updated_at = ? WHERE id = ?').run(
-      summary,
-      Date.now(),
-      chapterId
-    )
-    markSummaryProofread(chapterId, contentHash(summary), previous)
-    db.exec('COMMIT')
-  } catch (err) {
-    db.exec('ROLLBACK')
-    throw err
-  }
 }
 
 /** 这些人物的已知清单（按入书先后 = 故事顺序；每人至多 KNOWLEDGE_CAP 条） */

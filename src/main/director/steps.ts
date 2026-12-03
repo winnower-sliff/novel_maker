@@ -150,13 +150,18 @@ ${instruction}${segBlock}
 
 // ── 计划模式（书级开关：写章前先出计划书，作者过目后才动笔） ──────────────────
 
+/** 计划书里最多带多少字的下一章要求 */
+const PLAN_GUIDE_MAX = 2000
+
 export async function genChapterPlan(
   book: Book,
   lineId: string,
   hint: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  guide = ''
 ): Promise<string> {
   const ctx = base(book, lineId)
+  const nextGuide = guide.trim()
   const res = await callJson<{ plan?: string }>({
     slot: 'utility',
     system: directorPersona(),
@@ -164,8 +169,11 @@ export async function genChapterPlan(
 
 ## 任务
 为下一章制定写作计划书（作者开了「先计划」模式：动笔前要先过目）。
-${hint ? `作者给的倾向：${hint}\n` : '作者没有给倾向，综合现状自主定。'}
-计划书 ≤600 字，用 Markdown 小节写清楚：
+${hint ? `作者给的倾向：${hint}\n` : '作者没有给倾向，综合现状自主定。'}${
+  nextGuide
+    ? `作者提前登记的要求（计划必须照它定）：\n${nextGuide.slice(0, PLAN_GUIDE_MAX)}${nextGuide.length > PLAN_GUIDE_MAX ? '…（截断）' : ''}\n`
+    : ''
+}计划书 ≤600 字，用 Markdown 小节写清楚：
 - **走向**：本章主线与结尾悬念
 - **设定改动**：要新增/修改哪些设定卡、人物状态（不动就写「无」）
 - **伏笔**：要埋/回收哪些伏笔（没有写「无」）
