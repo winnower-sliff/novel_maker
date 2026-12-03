@@ -233,7 +233,7 @@ try {
     'memories 补了 kind / last_chapter_id 两列',
     memCols.includes('kind') && memCols.includes('last_chapter_id')
   )
-  ok('结构版本号升到 6', db.prepare('PRAGMA user_version').get().user_version === 6)
+  ok('结构版本号升到 7', db.prepare('PRAGMA user_version').get().user_version === 7)
   const oldRows = db.prepare('SELECT id, kind, content FROM memories ORDER BY id').all()
   ok(
     '旧 memories 行全部变成 legacy 且内容原样保留',

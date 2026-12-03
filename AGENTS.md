@@ -14,7 +14,7 @@
 - **产品**：Tailscale 局域网内的私人小说工坊。电脑端 = 纯 Node 常驻服务 + 系统托盘（无 Electron、无桌面窗口、无浏览器版），手机 APK 是唯一入口。
   「写小说」= 和导演 agent 聊天、做选择；正文等一切内容由 agent 调工具落库。版本号从 v3.0.0 起，v1 旧数据不迁移。
 - **目录**：
-  - `src/main/` 电脑端：`index.ts`（启动序列）、`server.ts`（HTTP + SSE）、`tray.ts`、`jobs.ts`（任务队列）、`db.ts` + `store.ts`（分叉树数据层）、`agent/`（`loop.ts` 循环、拦截工具与子智能体运行器、`writer.ts` 写作子智能体（提示 / 交稿主持 / 回执）、`tools.ts` CRUD 工具、`evidence.ts` 沉淀证据校验）、
+  - `src/main/` 电脑端：`index.ts`（启动序列）、`server.ts`（HTTP + SSE）、`tray.ts`、`jobs.ts`（任务队列）、`db.ts` + `store.ts`（分叉树数据层）、`agent/`（`loop.ts` 循环、拦截工具与子智能体运行器、`writer.ts` 写作子智能体（提示 / 交稿主持 / 回执）、`tools.ts` CRUD 工具、`chapterGuide.ts` 章节指引的上限与纯函数、`evidence.ts` 沉淀证据校验）、
     `director/`（`callJson.ts` LLM 调用与重试、`prompts.ts`、`context.ts` 写作简报、`storyRecap.ts` 前情梗概合并与整份重建、`archive.ts` 事件时间线与人物已知清单、`consolidate.ts` 纪要对照原文校对、`consolidation.ts` 巩固任务（挂在审计上）、`styleProfile.ts` 文风画像与审读风格节、`steps.ts`、`onboard.ts`）、`handlers/`（invoke handler 按域拆）、`backup.ts`、`lint.ts`、`searchIndex.ts`（分词 + FTS5 索引）、`search.ts`（全书检索 + 相关前情）、`config.ts`、`usage.ts`、`samples.ts`、`sampleParse.ts`（范文切节）、`llm.ts`、`llmOpenai.ts`、`broadcast.ts`、`eventSink.ts`（事件出口）、`connect.ts`（连接地址）、`paths.ts`（数据目录）、`serverState.ts`（服务状态）、`autostart.ts`（开机自启）、`buildInfo.ts`（构建指纹）
   - `src/shared/`：`contract.ts`（zod 契约，单一事实源）、`types.ts`、`providers.ts`（provider 预设与模型槽）
   - `mobile/`：手机端独立 vite 应用（React 19 + Tailwind v4 + TanStack Query + zustand），产物 `dist-mobile/`
@@ -54,10 +54,11 @@
 - **模块纪律**：tsc 直出 ESM、无 bundler，`module=NodeNext`——相对 import 必须带 `.js`，目录导入要写到文件（`./handlers/index.js`）。两套 tsconfig 都是 `strict` + `noUncheckedIndexedAccess` + `erasableSyntaxOnly`（不写 enum、参数属性这类不可擦除语法）。
 - **数据层**（`db.ts` + `store.ts`）：内置 `node:sqlite`，**一律不用原生模块**。表：books / lines / chapters / chapter_versions / cards / characters / foreshadows / memories / messages / jobs / samples / sample_sections /
   events / character_knowledge / archive_marks（阶段二的全书档案）。
-  `SCHEMA_VERSION`（`PRAGMA user_version`，现为 6）——改表结构或 migrate 时 +1，老库升级前自动留快照。
+  `SCHEMA_VERSION`（`PRAGMA user_version`，现为 7）——改表结构或 migrate 时 +1，老库升级前自动留快照。
   `characters.aliases`（人物别称，JSON 数组，v4 加的列）由 `appendCharacterAliases` 只增不删地追加，别称是正文怎么叫这个人的检索线索、不是人物的所知。
   v5（阶段三）加的列：`archive_marks.summary_hash`（纪要校对指纹，'' = 没校对过）与 `summary_prev`（校对改写前的旧纪要留痕）、`books.style_profile`（文风画像 JSON，'' = 还没有）。
   v6 加的列：`chapter_versions.title` / `summary`（v6 的迁移仍在、老库照旧升级；但 2026-12-02 作者决定去掉整套改稿留底——不再写 `chapter_versions`、不再提供列出 / 恢复通道，表成死表，清不清等作者对 12-01 几章的决定）。
+  v7 加的列：`chapters.guide`（章节指引，'' = 还没有；随章行走，各线共享祖先章的指引）与 `lines.next_guide`（下一章要求槽，各线各自一个；入书时并进那一章的指引后清空）。
   全文索引 `search_fts`（FTS5 虚表，只有章节正文段落）**不在 SCHEMA 里**：由 `searchIndex.ts` 第一次用到时探测着建，本机 SQLite 不带 FTS5 也不影响开库。
 - **分叉树**：每本书一条激活线，可从任意章之后开新线；不分卷、不合并、无状态机、无真删除（一切重来 = 分叉）。
   - `effectiveChapters(lineId)` = 分叉点章所在线的有效章里到它为止（含）的前缀 + 本线章节按序拼接，是分叉树的核心读操作——**按位置截取**，分叉点章可以是直接父线的章，也可以是更早祖先线继承下来的章。
@@ -86,6 +87,13 @@
   回给主智能体的只有章题 / 字数 / 自检报告 / 纪要与沉淀线索，不回灌全文（要核对用 `read_last_draft`）。
   沉淀必须带证据：写章任务里 `save_card` / `save_foreshadow` 要附本章原句（`evidence`），服务端核对原句确在正文里才落库（见 `agent/evidence.ts`）；聊天模式由作者点名，不强制。
   有效章数每满 8 章自动排一次后台审计（章数 < 2 不审计）；审计 = 原审计 + 巩固（见下文「纪要校对与巩固任务」）。**写完停手**，agent 不自动续写。
+- **章节指引**（2026-12-03，DECISIONS §20；`agent/chapterGuide.ts` 只有上限与纯函数）：每章一份「写给这一章的要求」——**只装写作前的设计与改稿前追加的要求**，不放改稿流水账、不放纪要、不是作者原话堆。起因：作者原话「写章后期更新修改时会忘掉很多很久之前设计的本章设计」。
+  - **存储**：`chapters.guide`（随章行走）+ `lines.next_guide`（下一章要求槽：作者提前为还没写的那一章登记的要求）。`store.setChapterGuide` / `setNextGuide`；`insertChapter` 带 `guide`、入书后清空本线的槽。
+  - **工具 `update_chapter_guide`**（`tools.ts`，写类——只读模式白名单自然拦）：传 `chapterId`（id /「第N章」/ 章题 /「last」）改那一章的指引，不传 = 本线下一章要求槽；`set`（整体替换）/ `append`（末尾加一段，与末段完全相同则不重复、回「已有」）/ `clear:true`（清空）**三者恰好传一个**；trim 后单次 1–8000 字、结果上限 8000（超了拒并说明）。回执 data = 目标（`第N章《title》` / `下一章`）+ 操作 + 改后全文（截 3000），summary 如「章节指引（第 1 章《暗门》）：已追加一段」，卡片详情是改动片段。手机端中文名「章节指引」。
+  - **读**：`read_chapter` 在该章 guide 非空时于正文前加 `【本章指引】\n…`（截 3000）再接原 data；`get_write_context`（`buildWriteContext`）在槽非空时末尾多一节 `## 下一章已登记的要求`（截 3000）；`chapter:get` 随 `Chapter.guide` 带回，不另开通道。
+  - **种子**（`loop.ts` `commit_chapter`）：`guide` = 非空段以空行拼接——`## 作者交代`（`opts.chapterPlan || opts.chapterDirection`，截 2000）+ `## 提前登记的要求`（**取入书那一刻槽里的最新值**，截 3000：写章途中导演还可能往槽里追加，用开跑时的快照会把后登记的丢掉）+ `## 写作时的设计简报`（`lastDraft.brief`，截 3000）。章行的 `meta` 从此写 `'{}'`——原先写的 `brief` / `direction` 全仓零读者，已停（老行不动；**messages 表工具卡的 `meta.brief` 是派写手卡的摘要，另一回事，保留**）。
+  - **注入**（`WriterInput.guide`）：新章在任务简报之后加 `## 本章指引（写作前定下的设计与要求，必须照办）`（`opts.chapterGuide` = `runAgentChapterJob` 开跑时读的槽，截 3000）；整章重写（`revise_chapter {brief}`）在修改要求之后加 `## 本章指引（本章当初的设计；与上面的修改要求冲突时以修改要求为准）`（`chapter.guide`）。写章任务的 task 文本追加 `作者提前登记的要求：…`（截 2000）；计划模式下 `genChapterPlan` 的输入同样带「作者提前登记的要求（计划必须照它定）」。
+  - **导演纪律**（`agentSystem` 工具纪律，三种模式共用）：①作者对还没写的章提要求、这次不动笔 → 当场 `update_chapter_guide`（不传 chapterId）登记为下一章要求，别只留在聊天里；②改稿前作者提的新要求先 `append` 进该章指引再动手，作者推翻旧设计则顺手改 / 清指引；③`read_chapter` 会带回本章指引，改稿以它为准（作者本次明确推翻的除外）；写新章先看 `get_write_context` 的「下一章已登记的要求」。真实模型遵不遵从要线上观察。
 - **前情梗概（长期记忆）**（`director/storyRecap.ts`）：每条线一行 `running` 梗概（`memories.kind`），新章入书后把新章纪要并进去、**原地更新**，
   固定四段（主线脉络 / 伏笔状态·已埋已回收 / 人物关系 / 时间地点），目标 1500 字、超 2200 字先让模型压一次、仍超硬截。
   全部 fire-and-forget：失败只记日志并冷却 60 秒，绝不让写章任务失败；同一条线同时只跑一个合并循环。
@@ -167,7 +175,7 @@
   - **写作子智能体**：`write_chapter_draft {brief（60–4000 字，过短 / 过长都退回重提）, title?, targetWords?}` 派它。writer 槽、思考关、每轮 8000 token；工具 = 12 个读工具（`READ_TOOLS` + `get_character`，`get_character` 带〔已知清单〕）+ `submit_draft`（分段累计，按累计字数发 `job:progress`；`done` 时 lint，有 major 且退回不足 2 次就退回，附问题与负向词的全部出现位置；已有草稿时的空段 = 复检请求，直接复检而不是退回「这一段是空的」）/ `revise_draft`（字面量精确替换，未命中报错；被退回后改完**自动复检**——过了 data 说「复检通过，可以 finish」，没过按复检口吻再退回、同样计入退回次数）/ `finish`（回执：纪要 + 章题 `title`（可选）+ 人物状态 / 伏笔 / 设定线索，各带 evidence；服务端用 `evidence.ts` 同一规则核对原句确在草稿里，对不上的丢弃并标出）。
     **章题规则**（真实模型把「未定，由写手拟题」原样传进 `title`、两章章题都落了这句占位话）：`isPlaceholderTitle` 判占位——空、整串（去书名号 / 标点 / 空白）是 未定 / 待定 / 暂定 / 未命名 / 无题 / 无 / 略 之一或形如「第 N 章」、带「由写手 / 子智能体 / 作者…拟 / 定 / 起 / 取」「写手…拟题 / 定题」「拟题 / 自拟 / 另拟」这类指令措辞、去空白超 24 字；**判定保守**，「吉凶未定」这类真章题不算。导演给的是占位章题时：派写手卡与交稿卡按「第 N 章」称呼（N = 本线有效章数 + 1）不露占位话，写手首条 user 消息加「章题由你来拟：交回执时用 finish 的 title 给出 2–12 字的章题」，`finish` 的 `title` 服务端清洗（去书名号与「第 N 章」序号前缀；不足 2 字、超过 12 字、形如「第 N 章」、占位措辞的视为没给）；入书章题 = 导演真章题 > 写手拟的 > 「未命名」，`commit_chapter {title}` 可改定（传占位话不覆盖、沿用草稿章题并在 data 里说明；没传而章题是「未命名」也在 data 里提醒）。超轮 / 纯文本兜底等没走 `finish` 的路径按「写手没给」处理。
     时间轴上作者看得到全过程：动笔前先上墙一张「派写手」卡（详情 = 任务简报全文，`meta.brief` = 前 120 字直接露在卡面），写手每调一个工具落一张卡（`meta.words` = 那一刻的累计字数，详情只有说明与自检结论、不带正文），交回再落一张「写手交稿」卡（字数 + 自检结论 + 纪要）。进度从动笔的 0 字报起，写手收工（含取消）清空；整章重写（`revise_chapter` 的 `brief`）同样落卡、报进度（相位 `revise`）。
-    跑满轮数没交回执：用已收稿内容 + 空纪要继续；没走交稿工具、直接输出够长（≥200 字）的正文：整章收下并在回执里注明；取消沿 AbortSignal 上抛，草稿只在内存里、不入书。全文只存在主循环的 `lastDraft` 供 `commit_chapter`，章的 `meta.brief` 记任务简报。
+    跑满轮数没交回执：用已收稿内容 + 空纪要继续；没走交稿工具、直接输出够长（≥200 字）的正文：整章收下并在回执里注明；取消沿 AbortSignal 上抛，草稿只在内存里、不入书。全文只存在主循环的 `lastDraft` 供 `commit_chapter`；任务简报入书时种进章的章节指引（`chapters.guide`，见上文「章节指引」），章行 `meta` 不再写 brief / direction。
   - `revise_chapter` 三条路径：`edits`（主智能体先 `read_chapter`，直接给「原文 → 改后」，未点名处一字不动；逐条校验，缺 replace 的整条拒，免得半截 edit 被当成删除）→ `brief`（作者明确要求推倒重写时派写作子智能体，看着原章改、不查字数）→ 只给 `instruction` 时兜底走 `genRevisePlan`。另有可选 `title`（只给 `title`、没有 edits / brief 就是纯改章题：清洗后直接改 `chapters.title`，正文 / 纪要 / 字数不动；空 / 占位话 / 超 24 字拒，同名 ok「章题没变」；可与 edits / brief 同用，先正文后章题）。
     另有可选 `summary`（2026-12-03，DECISIONS §19；声明在 `input_schema.properties` 里）：导演交的本章新纪要（trim 后 30–2000 字，否则「纪要无效」、什么都没动）——与 edits / brief / title 同用时正文改完直接 `updateChapterSummary` 落库、`onChapterRevised(id, { summaryFresh: true })`，后台只并入前情梗概、不再重写；
     **只传 `summary`**（没有 edits / brief / title，instruction 视为说明）= 只更新本章纪要，正文 / 章题 / 字数不动、事件不重抽；没传则照旧 `summaryFresh: false`（后台按新正文重写）。
@@ -225,6 +233,7 @@
   - `smoke-readonly.mjs`（只读模式，服务 3962、自带桩 3963）：只读聊天里写工具与意图工具被拦且卡 / 书配置 / 队列不变、读工具与调查员照常、模型只看到 data 的拦截说明、系统提示每轮带只读一节；写作模式不受影响（模式随消息走；在跑任务收到另一模式插话的情形由 smoke-inject 覆盖）。
   - `smoke-inject.mjs`（运行中插话，服务 3964、自带桩 3965）：`isInjectableJob` 纯函数；在跑 chat 收到插话（不另起任务、user 行 `meta.injected`、送达后回写 `deliveredAt`、模型看到「〔作者插话〕」原文与「以它为准」）；finish 后被插话救活（上一轮收尾话落成 chat 行、任务接着跑完）；写章导演层可插（`step==='agent'` 时插入、写手交稿后才送到导演、写手的所有请求都不含插话）；别的书 / 计划待批照旧新建排队；只读任务被写作插话解锁（系统提示去掉只读一节、save 落库、`payload.readOnly` 清空）；写作任务收只读插话不降级；只读零追问（写作模式对照仍追问一次）。时序同样靠桩的 `holdLane` / `waitParked` / `release`。
   - `smoke-director-cache.mjs`（导演自改派生缓存，服务 3956、自带桩 3957；后台落库靠 `node:sqlite` 只读轮询临时库，时序靠桩的 `holdMark` 扣住后台合并的应答）：`TOOL_LABEL` 含 `patch_recap`、`revise_chapter` 的 `summary` 声明在 `input_schema.properties` 里、导演系统提示带新纪律；只传 summary（纪要立即更新、正文 / 章题 / 字数不变、事件不重抽、梗概并入新纪要、合并请求带「纪要已更新的章」）、edits + summary（纪要立即等于导演的、后台梗概更新后仍是导演的、全程没调章纪要维护员）、不传 summary 照旧重写且「本章纪要：」回声被剥掉、`patch_recap` 替换 / 删除 / 未命中整批不写、合并在跑时排队到那一步结束后套用（不被合并结果覆盖）、排队期间原文被改写只记日志不抛。
+  - `smoke-chapter-guide.mjs`（章节指引，服务 3960、自带按身份行路由的桩 3966）：纯函数（种子三段 / 空段跳过 / 截断、追加只比末段 / 加完超上限拒）与 `TOOL_LABEL`；槽的 append / 重复段「已有」/ set / set+append 同传拒 / 都没传拒 / 超长拒 / 空白拒 / clear / 加完超上限拒（回给模型的 12 条结果逐条断言）；对已有章 set / append / clear（last / 第N章 / 章题都认、章序号超范围拒）；只读模式被拦；`read_chapter` 带【本章指引】（超长截 3000）、`get_write_context` 带「下一章已登记的要求」、`chapter:get` 带 guide；入书三段种子 / 槽清空 / meta 为 `{}`、写手首条 user 含「## 本章指引」；整章重写的写手请求带该章指引；planMode 下计划书输入含槽内容、批准后入书的「作者交代」= 计划 + 作者补充；v6 库升到 v7 一行不少、`setChapterGuide` / `setNextGuide` / `insertChapter` 清槽。
   - 桩开关：`SKIP_ONBOARD=1`（已开书续写）、`CHAT_FIRST=1`、`CHAT_IN_QUEUE=0`、`AGENT_MODE=1`、`PLAN_MODE=1`、`SUBAGENT=1`。带 LLM 的冒烟脚本都设 `negativeWords`（如 `['忽然']`），对齐桩的写手队列（交两段 → 被退回 → 改 → 复检 → 回执）。
 
 ## 踩坑记录（v2 仍会踩）

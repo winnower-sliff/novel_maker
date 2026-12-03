@@ -5,6 +5,7 @@ import {
   type Job,
   type JobPayload
 } from '../shared/types.js'
+import { clipGuide } from './agent/chapterGuide.js'
 import { type Injection, interceptorDefs, type LoopOpts, runAgentLoop } from './agent/loop.js'
 import { toolDefs } from './agent/tools.js'
 import { emitJob, emitJobDelta, emitJobProgress, emitMessageAppend } from './broadcast.js'
@@ -336,7 +337,14 @@ async function runPlanJob(job: Job, signal: AbortSignal): Promise<Job | null> {
   const book = getBook(job.bookId)
   if (!book) throw new Error('书不存在')
   updateJob(job.id, { state: 'running', step: 'plan', watchdogAt: Date.now(), error: '' })
-  const plan = await genChapterPlan(book, job.lineId, job.payload.directionHint ?? '', signal)
+  // 作者提前登记的下一章要求（update_chapter_guide 不传 chapterId 登记的）：计划书要照它定
+  const plan = await genChapterPlan(
+    book,
+    job.lineId,
+    job.payload.directionHint ?? '',
+    signal,
+    getLine(job.lineId)?.nextGuide ?? ''
+  )
   const waiting = finishJob(job.id, {
     state: 'waiting_user',
     step: 'plan',
@@ -368,6 +376,9 @@ export function approvePlan(jobId: string, feedback?: string): Job {
 }
 
 // ── 公开 API（handlers 调用；全部入队即返回） ────────────────────────────────
+
+/** 写章任务文本里带多少字的下一章要求（全文另作为「本章指引」给写手） */
+const GUIDE_TASK_CLIP = 2000
 
 export function startWrite(bookId: string, hint?: string): Job {
   const book = getBook(bookId)
@@ -405,9 +416,16 @@ async function runAgentChapterJob(
     payload: { progress: undefined }
   })
   const chapterNo = effectiveChapters(job.lineId).length + 1
-  const task = direction.text
-    ? `写第 ${chapterNo} 章。作者给出的倾向：${direction.text}。据此定具体走向，按写章任务纪律自主完成全流程。`
-    : `写第 ${chapterNo} 章。作者没有给倾向：综合现状卡、伏笔与前文自主定走向，按写章任务纪律自主完成全流程。`
+  // 作者提前登记的下一章要求：进任务文本，也作为「本章指引」带给写手；入书时种进这一章的章节指引
+  const guide = (getLine(job.lineId)?.nextGuide ?? '').trim()
+  const guideNote = guide
+    ? `作者提前登记的要求：${clipGuide(guide, GUIDE_TASK_CLIP)}写这一章必须照办。`
+    : ''
+  const task =
+    (direction.text
+      ? `写第 ${chapterNo} 章。作者给出的倾向：${direction.text}。据此定具体走向，按写章任务纪律自主完成全流程。`
+      : `写第 ${chapterNo} 章。作者没有给倾向：综合现状卡、伏笔与前文自主定走向，按写章任务纪律自主完成全流程。`) +
+    guideNote
   // 计划模式下 direction.text = 已批准的计划 + 作者补充：作为「本章计划」交给写作子智能体；否则是作者对本章的倾向
   const planMode = Boolean(book.planMode)
   const revisions = revisionSink()
@@ -420,6 +438,7 @@ async function runAgentChapterJob(
       mode: 'chapter',
       chapterDirection: planMode ? '' : direction.text,
       chapterPlan: planMode ? direction.text : undefined,
+      chapterGuide: guide || undefined,
       tools: [...toolDefs(), ...interceptorDefs('chapter')],
       signal,
       onDelta: chatSaver(job.id),

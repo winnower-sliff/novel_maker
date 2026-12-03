@@ -64,6 +64,7 @@ function rowToLine(r: Record<string, unknown>): StoryLine {
     forkOrder: Number(r.fork_order ?? -1),
     name: r.name as string,
     note: (r.note as string) ?? '',
+    nextGuide: (r.next_guide as string) ?? '',
     createdAt: r.created_at as number
   }
 }
@@ -78,6 +79,7 @@ function rowToChapter(r: Record<string, unknown>): Chapter {
     content: (r.content as string) ?? '',
     wordCount: (r.word_count as number) ?? 0,
     summary: (r.summary as string) ?? '',
+    guide: (r.guide as string) ?? '',
     meta: JSON.parse((r.meta as string) || '{}') as ChapterMeta,
     createdAt: r.created_at as number,
     updatedAt: r.updated_at as number
@@ -595,13 +597,14 @@ export function previousChapter(lineId: string): Chapter | null {
   return list.length ? (list[list.length - 1] as Chapter) : null
 }
 
-/** 入书（W4）：finalize 步落库 */
+/** 入书（W4）：finalize 步落库。guide = 这一章的章节指引（入书时由 commit_chapter 拼好的种子）；入书后清空本线的下一章要求槽 */
 export function insertChapter(input: {
   lineId: string
   parentChapterId: string
   title: string
   content: string
   summary: string
+  guide?: string
   meta: ChapterMeta
 }): Chapter {
   const db = getDb()
@@ -612,8 +615,8 @@ export function insertChapter(input: {
     .get(input.lineId) as { m: number | null }
   const orderNo = (max.m ?? 0) + 1
   db.prepare(
-    `INSERT INTO chapters (id, line_id, parent_chapter_id, order_no, title, content, word_count, summary, meta, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO chapters (id, line_id, parent_chapter_id, order_no, title, content, word_count, summary, guide, meta, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     id,
     input.lineId,
@@ -623,12 +626,29 @@ export function insertChapter(input: {
     input.content,
     countWords(input.content),
     input.summary,
+    input.guide ?? '',
     JSON.stringify(input.meta),
     now,
     now
   )
   indexChapterContent(id, input.content)
+  // 槽里的要求已经种进这一章的指引：槽留给再下一章
+  db.prepare('UPDATE lines SET next_guide = ? WHERE id = ?').run('', input.lineId)
   return getChapter(id) as Chapter
+}
+
+/** 改一章的章节指引（update_chapter_guide 工具）：正文 / 纪要 / 字数不动 */
+export function setChapterGuide(chapterId: string, text: string): Chapter | null {
+  getDb()
+    .prepare('UPDATE chapters SET guide = ?, updated_at = ? WHERE id = ?')
+    .run(text, Date.now(), chapterId)
+  return getChapter(chapterId)
+}
+
+/** 改一条线的下一章要求槽（update_chapter_guide 不传 chapterId）：各线各自一个槽 */
+export function setNextGuide(lineId: string, text: string): StoryLine | null {
+  getDb().prepare('UPDATE lines SET next_guide = ? WHERE id = ?').run(text, lineId)
+  return getLine(lineId)
 }
 
 /**

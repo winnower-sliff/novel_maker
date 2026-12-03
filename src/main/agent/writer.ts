@@ -167,6 +167,8 @@ export interface WriterInput {
   plan?: string
   /** 目标字数（缺省书的章节目标）；0 = 不查字数 */
   targetWords?: number
+  /** 本章指引（章节指引里写给这一章的要求）：新章 = 下一章要求槽里作者提前登记的；整章重写 = 这一章入书时种下、之后追加的 */
+  guide?: string
   /** 范文起点（按简报检索到的一段；没有就不带） */
   styleRefs?: string
   /** 整章重写时的原章（新章不传）：写手看着它改，没点名处保持原样 */
@@ -177,6 +179,8 @@ export interface WriterInput {
 const DIRECTION_MAX = 300
 /** 原章正文最多带这么多字（超长章截断，写手要后文自己 read_chapter） */
 const ORIGINAL_MAX = 14000
+/** 本章指引最多带这么多字（存库上限 8000，超长部分留给导演自己精简） */
+const GUIDE_MAX_PROMPT = 3000
 
 /** 「第 N 章」= 本线有效章序列里的位置（分叉线里章序号从 1 重排，orderNo 不可比） */
 function positionOf(lineId: string, chapterId: string): number {
@@ -203,17 +207,27 @@ export function buildWriterPrompt(input: WriterInput): { system: string; user: s
   const directionBlock = direction
     ? `\n\n## 作者对本章的交代\n${direction.slice(0, DIRECTION_MAX)}`
     : ''
+  // 本章指引：新章的是写作前定下的设计与作者提前登记的要求，必须照办；
+  // 整章重写的是这一章当初的设计，与本次修改要求冲突时以修改要求为准（作者这次的要求更新）
+  const guide = input.guide?.trim() ?? ''
+  const guideBlock = guide
+    ? `\n\n## 本章指引（${
+        original
+          ? '本章当初的设计；与上面的修改要求冲突时以修改要求为准'
+          : '写作前定下的设计与要求，必须照办'
+      }）\n${clip(guide, GUIDE_MAX_PROMPT)}`
+    : ''
   const task = original
     ? `## 任务
 把第 ${positionOf(original.lineId, original.id)} 章《${original.title}》整章重写。按下面的修改要求改；没点名的情节、人物、走向保持原样。
 
 ## 修改要求（主智能体写的）
-${input.brief}
+${input.brief}${guideBlock}
 
 ## 原章正文
 ${clip(original.content, ORIGINAL_MAX)}`
     : `## 任务简报（主智能体写的，按它写）
-${input.brief}${directionBlock}${
+${input.brief}${guideBlock}${directionBlock}${
   input.needsTitle
     ? `\n\n## 章题\n章题由你来拟：交回执时用 finish 的 title 给出 ${TITLE_MIN}-${TITLE_MAX} 字的章题（不带书名号、不写「第 N 章」）。`
     : ''

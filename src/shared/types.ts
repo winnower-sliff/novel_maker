@@ -256,6 +256,8 @@ export interface StoryLine {
   /** agent 自动起（如「复仇线」）；主线固定「主线」 */
   name: string
   note: string
+  /** 下一章要求槽：作者提前登记、还没写的那一章的要求（章节指引）；入书时并进那一章的指引后清空 */
+  nextGuide: string
   createdAt: number
 }
 
@@ -278,6 +280,8 @@ export interface Chapter {
   wordCount: number
   /** 本章摘要（章纪要：并进前情梗概，也作近章细记；改稿后后台按新正文重写） */
   summary: string
+  /** 章节指引：写给这一章的要求（写作前的设计 + 改稿前追加的要求）；'' = 还没有 */
+  guide: string
   meta: ChapterMeta
   createdAt: number
   updatedAt: number

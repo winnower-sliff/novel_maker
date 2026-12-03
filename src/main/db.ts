@@ -25,6 +25,8 @@ import { dataDir } from './paths.js'
  *   巩固任务时刷新，给写作子智能体与审读当「本书既有文风」的参照，不覆盖作者的文风设置
  * - chapter_versions: 改稿留底。每次替换章正文（agent 改稿 / 改章任务 / 恢复旧版）之前把旧版整份留下
  *   （章题 / 正文 / 纪要 + 原因），每章只留最近 30 版；挂章节 id，各线共享祖先章的留底
+ * - chapters.guide: 章节指引——写给这一章的要求（写作前的设计与改稿前追加的要求），随章行走、各线共享祖先章的指引；
+ *   lines.next_guide: 下一章要求槽——作者提前登记、还没写的那一章的要求，入书时并进那一章的指引后清空
  */
 
 let db: DatabaseSync | null = null
@@ -35,7 +37,8 @@ let db: DatabaseSync | null = null
 // 4：characters 加 aliases（人物别称）
 // 5：archive_marks 加 summary_hash / summary_prev（纪要校对指纹与旧纪要留痕），books 加 style_profile（文风画像）
 // 6：chapter_versions 加 title / summary（改稿留底：旧版的章题与纪要一并留下，可列出与恢复）
-const SCHEMA_VERSION = 6
+// 7：chapters 加 guide（章节指引：写给这一章的要求），lines 加 next_guide（下一章要求槽）
+const SCHEMA_VERSION = 7
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS books (
@@ -66,6 +69,7 @@ CREATE TABLE IF NOT EXISTS lines (
   fork_order INTEGER NOT NULL DEFAULT -1,
   name TEXT NOT NULL,
   note TEXT DEFAULT '',
+  next_guide TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL
 );
 
@@ -78,6 +82,7 @@ CREATE TABLE IF NOT EXISTS chapters (
   content TEXT DEFAULT '',
   word_count INTEGER DEFAULT 0,
   summary TEXT DEFAULT '',
+  guide TEXT NOT NULL DEFAULT '',
   meta TEXT DEFAULT '{}',
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
@@ -349,6 +354,11 @@ function migrate(d: DatabaseSync): void {
     d.exec("ALTER TABLE chapter_versions ADD COLUMN title TEXT NOT NULL DEFAULT ''")
   if (!versionCols.has('summary'))
     d.exec("ALTER TABLE chapter_versions ADD COLUMN summary TEXT NOT NULL DEFAULT ''")
+  // 章节指引与下一章要求槽：存量章 / 线起初都是空的
+  if (!tableCols('chapters').has('guide'))
+    d.exec("ALTER TABLE chapters ADD COLUMN guide TEXT NOT NULL DEFAULT ''")
+  if (!tableCols('lines').has('next_guide'))
+    d.exec("ALTER TABLE lines ADD COLUMN next_guide TEXT NOT NULL DEFAULT ''")
 }
 
 /** 灾难恢复快照（删书/删线前调用，D4）。VACUUM INTO 不覆盖已存在文件——文件名带时分秒，同秒冲突加序号 */

@@ -400,7 +400,10 @@ try {
   const ch1 = await invoke('chapter:get', detail.chapters[0].id)
   ok(ch1.title === '潮汐灯塔' && ch1.content === DRAFT_FIXED, '正文=三段累计后去掉三处「忽然」')
   ok(ch1.summary === RECEIPT_SUMMARY, `纪要缺省用写手回执里的（${ch1.summary}）`)
-  ok(ch1.meta?.brief === GOOD_BRIEF, '章的 meta 记下主智能体给的任务简报')
+  ok(
+    ch1.guide.includes(`## 写作时的设计简报\n${GOOD_BRIEF}`) && JSON.stringify(ch1.meta) === '{}',
+    '主智能体给的任务简报种进章的章节指引（meta 不再写 brief / direction）'
+  )
   ok(jobA.payload.recap?.summary === RECEIPT_SUMMARY, 'recap.summary 同样来自回执')
 
   const rows = await invoke('message:list', book.id)
