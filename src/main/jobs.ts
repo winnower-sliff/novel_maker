@@ -11,7 +11,6 @@ import { toolDefs } from './agent/tools.js'
 import { emitJob, emitJobDelta, emitJobProgress, emitMessageAppend } from './broadcast.js'
 import { noteRevisedForArchive, scheduleEventExtraction } from './director/archive.js'
 import { isQuotaError } from './director/callJson.js'
-import { scheduleSummaryProofread } from './director/consolidate.js'
 import { consolidateAfterAudit } from './director/consolidation.js'
 import {
   applyRevisePlan,
@@ -284,8 +283,8 @@ function progressRelay(jobId: string): NonNullable<LoopOpts['onProgress']> {
 }
 
 /**
- * 改稿后的后台刷新（纪要重写 / 梗概合并 / 事件重抽 / 校对）去抖：一个任务里同一章改几次，只在任务结束时各跑一次。
- * 线上实锤（2026-12-01）：第 7 章在一个聊天任务里被改了 5 次，每改一次就整章重抽 + 校对 + 合并一遍。
+ * 改稿后的后台刷新（纪要重写 / 梗概合并 / 事件重抽）去抖：一个任务里同一章改几次，只在任务结束时各跑一次。
+ * 线上实锤（2026-12-01）：第 7 章在一个聊天任务里被改了 5 次，每改一次就整章重抽 + 合并一遍。
  * 任务结束（含取消、失败）也刷新：改过的章正文确实变了，档案不能停在旧版上。
  * 同一章的纪要以最后一次为准：最后一次导演交了 summary（summaryFresh）就不重写、只并入前情梗概。
  */
@@ -464,10 +463,9 @@ async function runAgentChapterJob(
         })
         const b2 = getBook(job.bookId)
         if (b2) {
-          // 前情梗概后台合并 + 事件时间线后台抽取 + 纪要后台校对（都 fire-and-forget：失败只记日志，绝不让写章任务受影响）
+          // 前情梗概后台合并 + 事件时间线后台抽取（都 fire-and-forget：失败只记日志，绝不让写章任务受影响）
           scheduleStoryRecap(job.lineId)
           scheduleEventExtraction(job.lineId)
-          scheduleSummaryProofread(job.lineId)
           const n = effectiveChapters(job.lineId).length
           if (n > 0 && n % 8 === 0) maybeQueueAudit(job.bookId, job.lineId)
         }

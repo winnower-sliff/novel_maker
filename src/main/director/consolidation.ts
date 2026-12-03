@@ -2,7 +2,6 @@ import type { AgentReport, Book, Chapter, StyleProfile } from '../../shared/type
 import { type EvidenceVerdict, evidenceInText } from '../agent/evidence.js'
 import * as store from '../store.js'
 import { callJson } from './callJson.js'
-import { summaryProofreadSettled } from './consolidate.js'
 import { type RecapRebuild, rebuildRunningRecap } from './storyRecap.js'
 import { refreshStyleProfile, statsLine } from './styleProfile.js'
 
@@ -10,8 +9,9 @@ import { refreshStyleProfile, statsLine } from './styleProfile.js'
  * 巩固任务（长期记忆阶段三）：每 8 章自动排的全书审计，在原审计之外多做几件事——
  * ① 对照近期原文与事件时间线复核设定卡 / 人物状态 / 伏笔，不一致只作为建议写进审计报告；
  * ② 把正文里立住、设定里却没有的事实提炼成新设定卡（每张带原句、服务端核对后才落库）；
- * ③ 用校对后的纪要 + 事件时间线整份重建前情梗概（storyRecap.rebuildRunningRecap）；
+ * ③ 用全部章节纪要 + 事件时间线整份重建前情梗概（storyRecap.rebuildRunningRecap）；
  * ④ 刷新文风画像（styleProfile.refreshStyleProfile）。
+ * （纪要对照原文校对曾是其中一环，2026-12-03 裁撤：线上产出一直是破坏性的，见 DECISIONS §20。）
  * - 作者保留最终决定权：绝不自动改正文；设定卡 / 人物状态 / 伏笔的不一致只建议，不替作者改。
  * - 与原审计分开调用、分别兜底：任何一步失败都只记日志、在报告里写明「这一步没做成」，原审计照常出报告。
  * - 模型产出一律经服务端核对（依据原句逐字在正文里、指到的条目确在台账里、新卡不与现有卡同题），对不上就丢并留痕。
@@ -36,8 +36,6 @@ const CARD_TEXT_MAX = 300
 const NAME_MAX = 40
 const NOTE_MAX = 200
 const LOG_QUOTE_MAX = 120
-/** 重建梗概前最多等后台校对多久：想用校对后的纪要，但审计任务不能无限期等回填 */
-const PROOFREAD_WAIT_MS = 45_000
 
 /** 身份行：冒烟桩按它把巩固调用路由到旁路应答，改这里要同步 scripts/smoke-m3-stub.mjs 等 */
 const CONSOLIDATION_ROLE = '你是设定巩固员，只输出 JSON。'
@@ -175,9 +173,6 @@ export async function consolidateAfterAudit(
     outcome.newCards = res.newCards
   })
   await step('重建前情梗概', async () => {
-    // 重建想用校对后的纪要：先等在跑的校对落定（有上限，回填长书时不能让审计任务干等；没轮到的章之后更正时会增量并进去）
-    await summaryProofreadSettled(lineId, PROOFREAD_WAIT_MS)
-    if (aborted()) return
     opts.tick?.()
     const r = await rebuildRunningRecap(lineId, opts.signal)
     if (r.ok) outcome.recap = r
@@ -202,7 +197,7 @@ function summaryOf(o: ConsolidationOutcome): string {
         ? ''
         : '台账与近期正文没有对不上的地方',
     o.newCards.length ? `按正文提炼了 ${o.newCards.length} 张新设定卡（未钉选、以正文为准）` : '',
-    o.recap ? `前情梗概已按校对后的纪要与事件时间线整份重建（${o.recap.chars} 字）` : '',
+    o.recap ? `前情梗概已按全部纪要与事件时间线整份重建（${o.recap.chars} 字）` : '',
     o.style
       ? `文风画像已刷新（平均句长 ${o.style.stats.avgSentence} 字、对白 ${Math.round(o.style.stats.dialogueRatio * 100)}%）`
       : ''
@@ -246,8 +241,8 @@ function findingsOf(outcome: ConsolidationOutcome): AgentReport['findings'] {
       level: 'good',
       quote: '',
       comment: outcome.recap.changed
-        ? `已按校对后的纪要与事件时间线整份重建：${outcome.recap.chars} 字，覆盖到第 ${outcome.recap.covers} 章（系统整理，以正文为准）。`
-        : `按校对后的纪要与事件时间线重建了一遍，与原有梗概一致，没有改动。`
+        ? `已按全部纪要与事件时间线整份重建：${outcome.recap.chars} 字，覆盖到第 ${outcome.recap.covers} 章（系统整理，以正文为准）。`
+        : `按全部纪要与事件时间线重建了一遍，与原有梗概一致，没有改动。`
     })
   if (outcome.style)
     findings.push({

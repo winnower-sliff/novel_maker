@@ -1331,7 +1331,7 @@ ${rows}
         const chapterId = resolved.chapter.id
         const chapter = resolved.chapter
         const instruction = String(input.instruction ?? '')
-        // 导演交的新纪要：传了就直接落库，后台不再按正文重写——重写不知道导演改了什么设定，改稿后重写的纪要线上还被校对改残过
+        // 导演交的新纪要：传了就直接落库，后台不再按正文重写——重写不知道导演改了什么设定，改稿后重写的纪要曾被（已裁撤的）纪要校对改残过
         const summaryText = typeof input.summary === 'string' ? input.summary.trim() : ''
         const summaryGiven = summaryText !== ''
         if (summaryGiven && (summaryText.length < SUMMARY_MIN || summaryText.length > SUMMARY_MAX))

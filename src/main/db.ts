@@ -18,7 +18,7 @@ import { dataDir } from './paths.js'
  * - character_knowledge: 人物「已知清单」（谁在哪一章得知了什么）。人物挂线（分叉时深拷贝），
  *   所以清单也挂线：分叉时只带走分叉点之前那些章带来的所知
  * - archive_marks: 每章的事件抽取记录（正文哈希）：正文没变就不再重复调模型，变了（改稿）才重抽；
- *   另记纪要校对指纹 summary_hash（长期记忆阶段三：纪要对照原文校对过没有）与校对前的旧纪要 summary_prev（留痕）
+ *   summary_hash / summary_prev 两列（阶段三的纪要校对指纹与留痕）自 2026-12-03 裁撤纪要校对起不再读写，留在表里不动
  * - characters.aliases: 人物别称（正文里对这个人的称呼，抽事件时记下、只增不删）——只是检索与简报匹配用的线索，
  *   不是人物的所知，所以整份跟着人物副本走（分叉时不按分叉点截断）
  * - books.style_profile: 文风画像（JSON；'' = 还没有）。每本书一份：确定性统计 + 模型提炼的要点，
@@ -341,7 +341,7 @@ function migrate(d: DatabaseSync): void {
     d.exec("ALTER TABLE memories ADD COLUMN kind TEXT NOT NULL DEFAULT 'legacy'")
   if (!memCols.has('last_chapter_id'))
     d.exec("ALTER TABLE memories ADD COLUMN last_chapter_id TEXT NOT NULL DEFAULT ''")
-  // 纪要校对指纹与旧纪要留痕（长期记忆阶段三）：存量章的指纹为空 = 没校对过，后台补建时逐章校对
+  // summary_hash / summary_prev（长期记忆阶段三）：纪要校对已于 2026-12-03 裁撤，这两列不再读写，迁移留着把老库补齐
   const markCols = tableCols('archive_marks')
   if (!markCols.has('summary_hash'))
     d.exec("ALTER TABLE archive_marks ADD COLUMN summary_hash TEXT NOT NULL DEFAULT ''")

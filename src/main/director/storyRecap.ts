@@ -2,7 +2,6 @@ import type { Chapter, MemoryBlock } from '../../shared/types.js'
 import { dbEpoch } from '../db.js'
 import * as store from '../store.js'
 import { callJson } from './callJson.js'
-import { onSummaryCorrected, scheduleSummaryProofread } from './consolidate.js'
 
 /**
  * 前情梗概（长期记忆·合并式）：每条线一行 `running` 梗概，新章入书后把新章纪要并进去、原地更新，
@@ -11,8 +10,9 @@ import { onSummaryCorrected, scheduleSummaryProofread } from './consolidate.js'
  * - 同一条线同一时刻只跑一个合并循环；循环每一步重读库，合并期间新入书的章下一步自然带上。
  * - 旧的逐章压缩块（kind=legacy）不再新增，只在首次构建时当参考材料。
  * - 「第 N 章」一律指本线有效章序列里的位置；梗概覆盖到哪用章节 id 定位（分叉线里章序号从 1 重排，不能用序号当锚）。
- * - 纪要被系统对照原文更正过（阶段三，consolidate.ts）、或导演改稿时交了新纪要（2026-12-03，loop.ts 的 revise_chapter summary）：
- *   已并进梗概的章按新纪要更正，不重写纪要；巩固任务时还能整份重建（rebuildRunningRecap：全部纪要 + 事件时间线 → 新梗概，不合格保留旧的）。
+ * - 导演改稿时交了新纪要（2026-12-03，loop.ts 的 revise_chapter summary）：已并进梗概的章按新纪要更正，不重写纪要；
+ *   巩固任务时还能整份重建（rebuildRunningRecap：全部纪要 + 事件时间线 → 新梗概，不合格保留旧的）。
+ *   纪要校对（阶段三的 consolidate.ts）已于同日裁撤：线上产出一直是破坏性的（整句被换成正文碎片 / 删除）。
  * - 导演还能直接改梗概（applyRecapPatch，patch_recap 工具）：字面替换、全部命中才写；合并循环在跑时排队到那一步结束后套用。
  */
 
@@ -82,7 +82,7 @@ interface RecapWork {
   fresh: ChapterAt[]
   /** 已并入过、但正文改了，要按新纪要更正梗概的章（纪要要先按新正文重写） */
   revised: ChapterAt[]
-  /** 已并入过、纪要被系统对照原文更正的章：按新纪要更正梗概，不重写纪要 */
+  /** 已并入过、纪要被导演更新的章：按新纪要更正梗概，不重写纪要 */
   corrected: ChapterAt[]
   /** 这批章里正文改过、纪要要先按新正文重写的 */
   resummarize: ChapterAt[]
@@ -130,7 +130,7 @@ function renderRecap(raw: unknown): string | null {
 const active = new Set<string>()
 const inflight = new Map<string, Promise<void>>()
 const pendingRevisions = new Map<string, Set<string>>()
-/** 纪要被系统对照原文更正 / 导演交了新纪要的章（consolidate.ts 经 onSummaryCorrected 登记、loop.ts 经 noteRevisedChapter）：已并进梗概的要按新纪要更正 */
+/** 导演交了新纪要的章（loop.ts 经 noteRevisedChapter）：已并进梗概的要按新纪要更正 */
 const pendingCorrections = new Map<string, Set<string>>()
 /**
  * 导演直接修改前情梗概的排队（applyRecapPatch）：这条线的合并 / 重建正拿着开算时的旧梗概，
@@ -160,7 +160,7 @@ export function scheduleStoryRecap(lineId: string): void {
 /**
  * 改稿成功后调用：后台按新正文重写该章纪要，并把梗概里涉及本章的说法更正。
  * summaryFresh = 导演改稿时交了新纪要（revise_chapter 的 summary，已直接落库）：不让 summarizeChapter 覆盖它，
- * 只按新纪要更正梗概（与系统校对同一条路）。
+ * 只按新纪要更正梗概（noteSummaryCorrected 同一条路）。
  */
 export function noteRevisedChapter(chapterId: string, opts: { summaryFresh?: boolean } = {}): void {
   const chapter = store.getChapter(chapterId)
@@ -177,8 +177,9 @@ export function noteRevisedChapter(chapterId: string, opts: { summaryFresh?: boo
 }
 
 /**
- * 纪要被系统对照原文更正后调用（consolidate.ts 登记）：已并进梗概的章按新纪要更正，不重写纪要——它刚改好；
- * 还没并进去的章下一步合并自然用新纪要。子线也继承的章，那些线的梗概里是更正前的旧说法，同样安排重建。
+ * 导演交了新纪要（noteRevisedChapter 的 summaryFresh 路径）：已并进梗概的章按新纪要更正，
+ * 不重写纪要——它就是导演刚改好的；还没并进去的章下一步合并自然用新纪要。
+ * 子线也继承的章，那些线的梗概里是更新前的旧说法，同样安排重建。
  */
 export function noteSummaryCorrected(chapterId: string): void {
   const chapter = store.getChapter(chapterId)
@@ -211,8 +212,6 @@ function invalidateInherited(chapter: Chapter, resummarize: boolean): void {
     store.deleteRunningMemory(other.id)
   }
 }
-
-onSummaryCorrected(noteSummaryCorrected)
 
 // ── 导演直接修改前情梗概（patch_recap 工具） ─────────────────────────────────
 
@@ -476,8 +475,6 @@ ${clip(current.content, 12000)}
     if (latest.content !== current.content) continue
     store.updateChapterSummary(at.id, summary)
     at.summary = summary
-    // 新纪要也是模型顺手写的：交给后台对照原文校对（consolidate.ts），过了核对的说法才并进梗概的更正
-    scheduleSummaryProofread(at.lineId)
     return
   }
 }
@@ -491,7 +488,7 @@ function mergeCall(work: RecapWork): {
 } {
   const parts: string[] = ['把下面这批新章节的纪要并进「前情梗概」。']
   if (work.running) {
-    // 有章的纪要变了（改稿 / 导演交的新纪要 / 系统校对）才提：旧梗概里涉及那些章的说法可能已被推翻
+    // 有章的纪要变了（改稿 / 导演交的新纪要）才提：旧梗概里涉及那些章的说法可能已被推翻
     const stale = work.revised.length || work.corrected.length
     parts.push(
       `〔现有前情梗概〕（已覆盖到第 ${work.running.toOrder} 章${
@@ -523,7 +520,7 @@ function mergeCall(work: RecapWork): {
   }
   if (work.corrected.length) {
     parts.push(
-      `〔纪要已更新的章〕（导演改稿后交的新纪要 / 系统校对更正，以这里的新纪要为准）梗概里涉及本章的说法照新纪要改过来：被新纪要推翻的旧说法删掉；已废的伏笔从已埋里去掉、不要挪到已回收。\n${work.corrected
+      `〔纪要已更新的章〕（导演改稿后交的新纪要，以这里的新纪要为准）梗概里涉及本章的说法照新纪要改过来：被新纪要推翻的旧说法删掉；已废的伏笔从已埋里去掉、不要挪到已回收。\n${work.corrected
         .map((c) => `第${c.pos}章《${c.title}》：${clip(c.summary.trim(), SUMMARY_LIMIT)}`)
         .join('\n')}`
     )
@@ -682,7 +679,7 @@ function rebuildCall(
   - foreshadowsResolved 已回收的伏笔：每条写「伏笔—怎么回收的」。
   - relations 人物关系：主要人物两两之间的现状（同盟、敌对、亲属、债务等）。
   - timePlace 时间地点：最新一章结尾时的时间、地点、在场人物与局面。`,
-    user: `〔全部章节纪要〕（共 ${chapters.length} 章；纪要经系统对照原文校对过）
+    user: `〔全部章节纪要〕（共 ${chapters.length} 章）
 ${rebuildSummaries(chapters)}
 
 〔事件时间线〕（最近 ${Math.min(chapters.length, REBUILD_RECENT)} 章）

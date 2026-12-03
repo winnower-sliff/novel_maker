@@ -69,7 +69,6 @@ const SIDE = [
   [SUMMARY_MARK, JSON.stringify({ summary: ECHO_SUMMARY })],
   [ARCHIVE_MARK, JSON.stringify({ events: [] })],
   ['你是人物所知记录员', JSON.stringify({ learned: [] })],
-  ['你是章纪要校对员', JSON.stringify({ fixes: [] })],
   ['你是设定巩固员', JSON.stringify({ inconsistencies: [], newCards: [] })],
   ['你是文风画像师', JSON.stringify({ points: [] })],
   ['你是文风审读员', JSON.stringify({ level: 'good', overall: '', findings: [], suggestions: [] })],
@@ -266,7 +265,7 @@ const runningRow = (lineId) =>
   ) ?? { content: '', to_order: 0, last_chapter_id: '' }
 const runningRecap = (lineId) => runningRow(lineId).content
 const archiveMark = (chapterId) =>
-  queryDb('SELECT content_hash, summary_hash FROM archive_marks WHERE chapter_id = ?', chapterId)
+  queryDb('SELECT content_hash FROM archive_marks WHERE chapter_id = ?', chapterId)
 /** 与 store.contentHash 同一套算法：判断后台有没有追平当前正文 / 纪要 */
 const contentHash = (text) => {
   let h1 = 0x811c9dc5
@@ -394,7 +393,7 @@ try {
     '⓪ 导演的工具清单里有 patch_recap；系统提示的工具纪律带「改完顺手交 summary、涉及设定变化用 patch_recap」'
   )
 
-  // 等后台追平：前情梗概建好、事件抽完、纪要校对完
+  // 等后台追平：前情梗概建好、事件抽完
   await waitFor(
     () => runningRecap(lineId),
     (t) => t.includes('合并第1版'),
@@ -402,11 +401,10 @@ try {
   )
   await waitFor(
     () => archiveMark(chapterId),
-    (m) =>
-      m?.content_hash === contentHash(ch0.content) && m?.summary_hash === contentHash(ch0.summary),
-    '入书后的事件抽取与纪要校对'
+    (m) => m?.content_hash === contentHash(ch0.content),
+    '入书后的事件抽取'
   )
-  ok(true, `准备：入书后前情梗概建好、事件抽完、纪要校对完（后台合并 ${recapState.n} 次）`)
+  ok(true, `准备：入书后前情梗概建好、事件抽完（后台合并 ${recapState.n} 次）`)
 
   // ── ① revise_chapter 只传 summary ────────────────────────────────────────
   const archiveCalls0 = sideCount(ARCHIVE_MARK)
@@ -558,10 +556,8 @@ try {
   const ch3 = await invoke('chapter:get', chapterId)
   await waitFor(
     () => archiveMark(chapterId),
-    (m) =>
-      m?.content_hash === contentHash(ch3.content) &&
-      m?.summary_hash === contentHash(REWRITTEN_SUMMARY),
-    '③ 改稿后的事件重抽与重写纪要的校对'
+    (m) => m?.content_hash === contentHash(ch3.content),
+    '③ 改稿后的事件重抽'
   )
   ok(sideCount(SUMMARY_MARK) === summaryCalls0 + 1, '③ 章纪要维护员只调了一次')
 

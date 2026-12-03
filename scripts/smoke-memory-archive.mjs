@@ -1566,7 +1566,7 @@ try {
       )
   )
 
-  // v3 库带着已有的档案数据升到当前版本：补别称列（v4）与纪要校对指纹（v5），一行不少，升级前再留一份快照
+  // v3 库带着已有的档案数据升到当前版本：补别称列（v4）、summary_hash / summary_prev（v5 死列）与 guide / next_guide（v7），一行不少，升级前再留一份快照
   const beforeUpgrade = {
     books: count('books'),
     lines: count('lines'),

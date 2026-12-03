@@ -102,12 +102,3 @@ export function evidenceFallback(
   const kept = evidenceInText(trimmed, content) === 'ok' ? trimmed : raw
   return { text: kept, length: kept.replace(/\s/g, '').length }
 }
-
-/**
- * 某个说法在正文里有没有出现（同一套归一化：引号变体、空白不算差异）。
- * 纪要校对时核对模型指认的「正文里没有的词」与「替换成的词」——两头的判断都得用同一把尺子。
- */
-export function phraseInText(phrase: string, content: string): boolean {
-  const q = squash(phrase)
-  return q.length > 0 && squash(content).includes(q)
-}
