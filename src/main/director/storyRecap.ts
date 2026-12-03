@@ -35,6 +35,13 @@ const FAIL_COOLDOWN_MS = 60_000
 /** 桩按这行身份识别后台调用（scripts/smoke-m3-stub.mjs 的旁路路由，改这里要同步改桩） */
 const RECAP_ROLE = '你是前情梗概维护员，只输出 JSON。'
 const SUMMARY_ROLE = '你是章纪要维护员，只输出 JSON。'
+/**
+ * 占位写成一句说明而不是「本章纪要」四个字：模型会把提示里的字段名当正文回显，
+ * 线上纪要开头普遍带「本章纪要：」。落库前再由 SUMMARY_ECHO_RE 剥一层保险。
+ */
+const SUMMARY_JSON_HINT = '{"summary":"（本章纪要正文，150-250 字）"}'
+const SUMMARY_ECHO_RE =
+  /^(?:[（(]本章纪要正文[，,]\s*150-250\s*字[）)]\s*[:：]?|(?:本章纪要正文|本章纪要|纪要)\s*[:：])\s*/
 /** 整份重建的身份行（巩固任务）：与日常合并分开，桩才能分别应答 */
 const REBUILD_ROLE = '你是前情梗概重建员，只输出 JSON。'
 
@@ -337,10 +344,11 @@ async function summarizeChapter(at: ChapterAt, epoch: number): Promise<void> {
 ${clip(current.content, 12000)}
 
 写本章纪要（150-250 字）：按顺序写清关键事件、人物状态或关系的变化、新埋或回收的伏笔、结尾停在什么局面。只写这一章正文里确实发生的事。`,
-      jsonHint: '{"summary":"本章纪要"}',
+      jsonHint: SUMMARY_JSON_HINT,
       maxTokens: 1000
     })
-    const summary = str(res?.summary)
+    // 剥掉回显的「本章纪要：」前缀：纪要原样并进前情梗概，带着这四个字每章都多一句废话
+    const summary = str(res?.summary).replace(SUMMARY_ECHO_RE, '')
     if (!summary) throw new Error(`第${at.pos}章没有产出纪要`)
     const latest = store.getChapter(at.id)
     if (!latest || epoch !== dbEpoch()) return

@@ -9,9 +9,11 @@ import { replaceLiteral } from './steps.js'
  * 纪要对照原文复核（长期记忆阶段三）：章节纪要是写作子智能体交稿时顺手写的，线上实锤过纪要里混进正文根本没有的
  * 用词（「灰袍」只在纪要里、正文写的是蓑衣）——纪要并进前情梗概、带进后续写作，就成了「遗忘」与「幻觉」的源头。
  * 这里用 utility 槽对照本章正文核对纪要，找出正文没有的名字 / 名词 / 数字 / 说法并改正。
- * - 改法是机械的：模型只给「纪要里的哪一截 → 换成正文里的哪种说法」，服务端逐条核对
- *   （指认的那一截确不在正文、替换的说法确在正文、依据原句确在正文——都用 evidence.ts 的同一套归一化），
+ * - 改法是机械的：模型只给「纪要里的哪个词或短语 → 换成正文里的哪种说法」，服务端逐条核对
+ *   （指认的确不在正文、替换的说法确在正文、依据原句确在正文——都用 evidence.ts 的同一套归一化），
  *   过了核对的才替换进去。不让模型整段重写纪要：重写出来的话没法核对，等于换一种方式信它。
+ * - 只换词、不删内容（2026-12-03 线上实锤：整句被换成正文碎片「…安葬。推车。途中…」或整句被删，纪要改残）：
+ *   指认与替换说法都限 2–12 / 1–12 字、指认不含句末标点，right 为空的删除项不采纳。
  * - 只改写 chapters.summary，正文一个字不动；改写前的旧纪要留痕在 archive_marks.summary_prev 与日志里。
  * - 纪要改过就通知前情梗概按新纪要更正（storyRecap 在加载时登记回调，两个模块不互相 import）。
  * - 调度照 archive.ts：入书后与取写作上下文后后台跑（每轮至多 20 章，新的先校），fire-and-forget、
@@ -26,6 +28,13 @@ const FAIL_COOLDOWN_MS = 60_000
 const MAX_CHAPTER_CHARS = 12000
 /** 单条指认里 wrong / right 的长度上限：纪要是几百字的摘要，出错的那一截不会太长 */
 const FIX_MAX = 60
+/**
+ * 指认的「错处」与替换说法都只能是词或短语（不超过这个字数）。
+ * 2026-12-03 线上实锤：整句指认被换成正文碎片（「…安葬。推车。途中…」）或被整句删掉，纪要改残。
+ */
+const FIX_PHRASE_MAX = 12
+/** 含这些就是整句 / 整段，不是词或短语 */
+const SENTENCE_PUNCT_RE = /[。！？；…\r\n]/
 /** 一次最多采纳多少处 */
 const FIXES_MAX = 12
 /** 改写后的纪要上限（与写作子智能体交回执时的上限一致） */
@@ -37,7 +46,7 @@ const LOG_QUOTE_MAX = 120
 const PROOFREAD_ROLE = '你是章纪要校对员，只输出 JSON。'
 
 const PROOFREAD_JSON_HINT =
-  '{"fixes":[{"wrong":"纪要里正文没有的说法","right":"正文里最短够用的说法（词或短语，不整句照搬；整条删掉时写空串）","evidence":"正文里连续的一句原话"}]}'
+  '{"fixes":[{"wrong":"纪要里正文没有的说法（词或短语，不超过 12 字）","right":"正文里最短够用的说法（2–8 字的词或短语，不整句照搬）","evidence":"正文里连续的一句原话"}]}'
 
 const PROOFREAD_SYSTEM = `${PROOFREAD_ROLE}
 你核对一部小说的「章节纪要」：纪要是写手写完正文后顺手写的摘要，常混进正文里根本没有的用词——人名、称呼、地名、物件、数字写错，
@@ -45,12 +54,12 @@ const PROOFREAD_SYSTEM = `${PROOFREAD_ROLE}
 
 ## 铁律
 - 只依据本章正文。正文里没有的，就是纪要错了；正文里有的写法才算对。
-- 只挑正文里确实对不上的：名字 / 称呼 / 地名 / 物件 / 数字 / 身份 / 动作或结果写错，以及正文里没发生的事。
+- 只挑正文里确实对不上的：名字 / 称呼 / 地名 / 物件 / 数字 / 身份 / 动作或结果写错。
+- 只换词、不删内容：纪要里正文没发生的事不要指认（删句会让纪要残缺），拿不准的不列。
 - 不改文风、不润色、不补充正文里有而纪要没写的内容——纪要短不是错。
 - fixes 每一条：
-  - wrong：纪要里出错的那一截，逐字照抄纪要。要选到正文里确实找不到的程度（太短的字样正文里到处都有，不算错）；
-    整条要删掉的，连同它前后的逗号 / 分号一起抄，删掉后纪要仍要通顺。
-  - right：改正后的说法，必须是正文里逐字出现的字样（照抄正文，不改字）；取正文里**最短够用**的那一截——通常是一个词或短语（2–8 字，如「灰袍」→「青衫」），不要整句照搬：right 会原样替换进纪要的同一位置，整句会让纪要不通顺。这一截要整条删掉时写空串 ""。
+  - wrong：纪要里出错的那一截，逐字照抄纪要，**只指认词或短语（2–12 字）**，不含句号、问号、感叹号、分号、省略号——整句 / 整段不接受。要选到正文里确实找不到的程度（太短的字样正文里到处都有，不算错）。
+  - right：改正后的说法，必须是正文里逐字出现的字样（照抄正文，不改字），1–12 字；取正文里**最短够用**的那一截——通常是一个词或短语（2–8 字，如「灰袍」→「青衫」），不要整句照搬：right 会原样替换进纪要的同一位置，整句会让纪要不通顺。**不给删除项**：没有可换的词就不要列这一条，right 不能是空串。
   - evidence：正文里能证明该改法的一句连续原话，逐字照抄（不省略、不改标点）。
 - 系统会逐条核对：wrong 得确实不在正文里、right 得确实在正文里、evidence 得是正文原话，对不上的那条不采纳。拿不准的不列。
 - 纪要没有问题时 fixes 写 []。`
@@ -172,7 +181,8 @@ function quote(text: string): string {
 
 /**
  * 模型产出 → 核对通过的指认。只做字符串核对，不读含义：
- * wrong 得在纪要里、确不在正文里；right 给了就得在正文里；evidence 得是正文原句。对不上的一条不采纳并留痕。
+ * wrong 得是纪要里的词或短语（2–12 字、不含句末标点）且确不在正文里；right 得是正文里 1–12 字的词或短语，不许为空（不删内容）；
+ * evidence 得是正文原句。对不上的一条不采纳并留痕。
  */
 function parseFixes(
   raw: unknown,
@@ -198,9 +208,17 @@ function parseFixes(
       const right = str(f.right, FIX_MAX)
       const evidence = typeof f.evidence === 'string' ? f.evidence.trim() : ''
       if (!wrong || wrong.length < 2 || seen.has(wrong)) continue
-      if (!summary.includes(wrong)) dropped.push(`「${wrong}」（纪要里找不到这个说法）`)
+      // 线上实锤：整句指认被换成正文碎片、或整句被删，纪要改残——只接受词或短语的替换
+      if (wrong.length > FIX_PHRASE_MAX || SENTENCE_PUNCT_RE.test(wrong))
+        dropped.push(`「${quote(wrong)}」（整句 / 整段不接受，只换词或短语）`)
+      else if (!summary.includes(wrong)) dropped.push(`「${wrong}」（纪要里找不到这个说法）`)
       else if (phraseInText(wrong, content)) dropped.push(`「${wrong}」（正文里其实有这个说法）`)
-      else if (right && !phraseInText(right, content))
+      else if (!right) dropped.push(`「${wrong}」（不允许删除）`)
+      else if (right.length > FIX_PHRASE_MAX)
+        dropped.push(
+          `「${wrong}→${quote(right)}」（替换的说法超过 ${FIX_PHRASE_MAX} 字，只换词或短语）`
+        )
+      else if (!phraseInText(right, content))
         dropped.push(`「${wrong}→${right}」（替换的说法正文里没有）`)
       else {
         const verdict = evidenceInText(evidence, content)
@@ -273,8 +291,6 @@ async function proofread(chapter: Chapter, pos: number, epoch: number): Promise<
   console.log(`[consolidate]   旧纪要：${quote(chapter.summary)}`)
   console.log(`[consolidate]   新纪要：${quote(cleaned)}`)
   for (const f of applied)
-    console.log(
-      `[consolidate]   · 「${f.wrong}」→「${f.right || '（删除）'}」｜依据「${quote(f.evidence)}」`
-    )
+    console.log(`[consolidate]   · 「${f.wrong}」→「${f.right}」｜依据「${quote(f.evidence)}」`)
   correctedSink(chapter.id)
 }

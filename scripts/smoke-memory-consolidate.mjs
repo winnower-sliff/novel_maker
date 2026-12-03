@@ -2,7 +2,8 @@
 // 覆盖：
 //   ① v4 库升到 v5：补 archive_marks.summary_hash / summary_prev 与 books.style_profile，旧数据一行不少，升级前留快照
 //   ② 纪要对照原文校对：改对（只改 summary、正文不动、旧纪要留痕）/ 指认没过核对不采纳 / 核对无误只记指纹 /
-//      改过之后前情梗概按新纪要更正 / 取写作上下文后后台补校（每轮至多 20 章、新的先校）/ 失败冷却不崩 / 换库不写回
+//      改过之后前情梗概按新纪要更正 / 取写作上下文后后台补校（每轮至多 20 章、新的先校）/ 失败冷却不崩 / 换库不写回 /
+//      只换词或短语、不删内容（整句 → 删除、整句 → 正文碎片、超长短语都拒；词 → 词通过）
 //   ③ 巩固任务：不一致只建议不改设定卡 / 人物状态 / 伏笔；提炼新卡带原句、同题不重复、超限截断；
 //      挂在审计上：原审计报告照常出、巩固结果并进去；巩固失败审计照样 done
 //   ④ 前情梗概整份重建：成功换新、失败 / 不合格 / 过于简略保留旧的
@@ -325,7 +326,7 @@ try {
       c3.wordCount === ch3.wordCount
   )
   ok(
-    '没过核对的指认逐条不采纳并留痕：替换词不在正文 / 指认的词正文里其实有 / 纪要里找不到 / 依据原句对不上',
+    '没过核对的指认逐条不采纳并留痕：替换词不在正文 / 指认的词正文里其实有 / 纪要里找不到 / 依据原句对不上 / 删除项',
     proofLogs.warnings.some(
       (w) =>
         w.includes('5 处指认没过核对') &&
@@ -333,7 +334,7 @@ try {
         w.includes('「站着→立着」（替换的说法正文里没有）') &&
         w.includes('「纪要里没有的词」（纪要里找不到这个说法）') &&
         w.includes('「不肯」（正文里其实有这个说法）') &&
-        w.includes('「，站着不肯」（原句对不上正文，所引原句「这句话正文里没有」）')
+        w.includes('「，站着不肯」（不允许删除）')
     )
   )
   ok(
@@ -457,6 +458,69 @@ try {
       '下一轮把剩下的校完',
       store.unproofreadChapters(store.effectiveChapters(line)).length === 0 &&
         calls.proofread === calls0 + 25
+    )
+  }
+  // 只换词 / 短语、不删内容（2026-12-03 线上实锤：整句被换成正文碎片「…安葬。推车。途中…」、整句被删，纪要改残）
+  {
+    const edge = store.createBook({ title: '校对边界之书' }).activeLineId
+    const TEXT =
+      '林晚蹲在渡口的石阶上，把黑陶罐从淤泥里刨出来。蓑衣老船工提灯下舱，径直站在蔗糖筐前。'
+    const SUMMARY = '林晚在渡口捡到黑陶罐。老船工提灯一路照到蔗糖筐前才停下。她走的是青石阶。'
+    const c = addChapter(edge, '边界', TEXT, SUMMARY)
+    queues.proofread.push(
+      JSON.stringify({
+        fixes: [
+          // 整句 → 删除
+          { wrong: '林晚在渡口捡到黑陶罐。', right: '', evidence: TEXT },
+          // 词 → 删除
+          { wrong: '捡到', right: '', evidence: TEXT },
+          // 整句 → 正文碎片
+          {
+            wrong: '老船工提灯一路照到蔗糖筐前才停下。',
+            right: '蔗糖筐。',
+            evidence: '蓑衣老船工提灯下舱，径直站在蔗糖筐前。'
+          },
+          // 超过 12 字的短语 → 正文里的词
+          { wrong: '提灯一路照到蔗糖筐前才停下', right: '老船工', evidence: TEXT },
+          // 词 → 超过 12 字的说法
+          { wrong: '青石阶', right: '蹲在渡口的石阶上，把黑陶罐从淤泥里刨出来', evidence: TEXT },
+          // 词 → 词：通过
+          { wrong: '青石阶', right: '石阶', evidence: '林晚蹲在渡口的石阶上' }
+        ]
+      })
+    )
+    const proofCalls2 = calls.proofread
+    const edgeLogs = await captureLogs(async () => {
+      consolidate.scheduleSummaryProofread(edge)
+      await consolidate.summaryProofreadSettled()
+      await recap.storyRecapSettled()
+    })
+    const after = store.getChapter(c.id)
+    ok(
+      '整句 → 删除 / 整句 → 正文碎片 / 超长短语都拒：纪要只多了「青石阶 → 石阶」这一处词对词的替换，正文不动',
+      after.summary === SUMMARY.replace('青石阶', '石阶') && after.content === TEXT
+    )
+    ok(
+      '拒绝的逐条留痕：整句 / 整段不接受、不允许删除、替换的说法超过 12 字',
+      edgeLogs.warnings.some(
+        (w) =>
+          w.includes('5 处指认没过核对') &&
+          w.includes('「林晚在渡口捡到黑陶罐。」（整句 / 整段不接受，只换词或短语）') &&
+          w.includes('「捡到」（不允许删除）') &&
+          w.includes('「老船工提灯一路照到蔗糖筐前才停下。」（整句 / 整段不接受，只换词或短语）') &&
+          w.includes('「提灯一路照到蔗糖筐前才停下」（整句 / 整段不接受，只换词或短语）') &&
+          w.includes('（替换的说法超过 12 字，只换词或短语）')
+      ) &&
+        edgeLogs.logs.some((l) => l.includes('「青石阶」→「石阶」｜依据「林晚蹲在渡口的石阶上」'))
+    )
+    const edgeReq = seen.filter((s) => s.system.includes('你是章纪要校对员'))[proofCalls2]
+    ok(
+      '校对提示写明：只指认词或短语（不超过 12 字）、不给删除项、替换说法取最短够用的词',
+      edgeReq.system.includes('只指认词或短语（2–12 字）') &&
+        edgeReq.system.includes('不给删除项') &&
+        edgeReq.system.includes('通常是一个词或短语（2–8 字') &&
+        edgeReq.user.includes('不超过 12 字') &&
+        !edgeReq.user.includes('整条删掉时写空串')
     )
   }
 
