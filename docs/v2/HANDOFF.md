@@ -1,6 +1,30 @@
 # 任务交接板
 
-## 当前状态：空闲（2026-12-02 晚）
+## 当前状态：进行中——导演自改派生缓存（2026-12-03）
+
+- 开发线：`…/worktree/754ca1/recap-fix`，分支 `fix/director-cache`（从 feat/v2-rebuild `6065a48` 开出）。起因：改稿后纪要被校对改残（整句替换成正文碎片 / 「（删除）」）、前情梗概里被改稿推翻的旧说法从不清理。作者裁决「让ai能自己改就行」，四点设计已 ok（DECISIONS §19）。
+- 规格来自父会话，要点：
+  ① 纪要校对只换词 / 短语（`wrong` 2–12 字、不含句末标点与换行；`right` 非空 1–12 字且在正文里）+ `summarizeChapter` 的 jsonHint 防回声 + 剥「本章纪要：」前缀；
+  ② `revise_chapter` 可选 `summary`（只传 = 只更新纪要；与 edits / brief / title 同用 = 改完直接落库、后台不重写）+ 导演纪律文案；
+  ③ jobs 去抖按章记 `summaryFresh`，storyRecap 的 `noteRevisedChapter` 按它分流（fresh → `pendingCorrections`，不进 `pendingRevisions`）+ `mergeCall` 文案；
+  ④ 新工具 `patch_recap`（字面精确匹配 running 梗概、全部命中才写、合并循环在跑时排队到 `runStep` 结束后套用）+ `applyRecapPatch`；
+  ⑤ 新冒烟 `scripts/smoke-director-cache.mjs`（3966 / 3967）+ `smoke-memory-consolidate` 补三条负例 / 正例。
+- 勾选：
+  - [x] 读现状（consolidate / storyRecap / loop / jobs / tools / steps / 冒烟桩）
+  - [x] 1 纪要校对只换词 / 短语（consolidate.ts 提示词 + parseFixes + 事后闸；summarizeChapter jsonHint + 剥前缀；smoke-memory-consolidate 三条）→ 提交 `ea145c3 fix(director): 纪要校对只替换词/短语、不再允许删除`
+  - [x] 2 `revise_chapter` 的 `summary` 入参（loop.ts：schema + 分支 + 回执 + `onChapterRevised(id, {summaryFresh})` + 导演纪律）
+  - [x] 3 jobs 去抖 `summaryFresh` + storyRecap 分流 + mergeCall 文案 + `applyRecapPatch`（含合并 / 重建在跑时排队、`flushPatches`）
+  - [x] 4 `patch_recap` 工具（tools.ts）+ labels.ts 中文名
+  - [x] 5 新冒烟 `scripts/smoke-director-cache.mjs`（端口 3956 / 3957——3967 被 smoke-m4 占着；39 个断言：只传 summary / edits + summary / 不传 summary 照旧重写且剥回声 / patch_recap 替换·删除·未命中 / 合并在跑时排队套用 / 排队期间被改写只记日志）+ 既有冒烟同步（consolidate 的「纪要已更正的章」→「纪要已更新的章」、删除项的留痕原因）
+  - [x] 6 文档（AGENTS.md 前情梗概 / 纪要校对 / revise_chapter / 去抖 / 冒烟列表 + DECISIONS §19）
+  - [x] 7 `npm run verify` 全绿（28 套：27 旧 + 1 新，exit=0）→ 日志 `…\Temp\opencode\verify-recap.log`
+  - [ ] 8 push + 主 checkout `merge --no-ff` + push + 删分支——由开发线会话在本提交之后执行；新会话若读到这条时 `fix/director-cache` 本地与远端都已不在，说明已做完，直接部署即可
+- 本线提交（依赖顺序）：`ea145c3` fix(director) 纪要校对只替换词/短语、不再允许删除 → `367515c` feat(mobile) patch_recap 中文名 → `57f8cdb` feat(agent) revise_chapter 可带 summary、新增 patch_recap → 本提交 docs(handoff)。
+  手机端只改了一个中文标签（`labels.ts`）：合并后主进程有改动要 deploy；按「手机端有改动才出 APK」的口径，这一个标签值得出一次包（不出的话时间轴上 `patch_recap` 显示裸英文名）。
+- 实现中偏离父会话规格的两处：① 冒烟端口用 3956 / 3957（规格建议的 3967 被 `smoke-m4` 的服务端口占着）；② `revise_chapter` 的 `required` 仍是 `['chapterId', 'instruction']`（服务端不校验 required，只传 summary 照样走通；没动它）。
+- 下一步（父会话）：主 checkout `npm run deploy`（主进程改了）；视情况 `npm run apk`；清回空闲模板。线上观察：真实导演改稿后会不会顺手交 `summary`、会不会用 `patch_recap`。
+
+## 上一状态（空闲，2026-12-02 晚）
 
 - 「运行中插话 + 移除暂停 + 只读零追问 + 四项顺带修复」**已收线**（合并 `8901d58`，电脑端已部署、随 APK v4.13.0 上线，release `f02f416`，DECISIONS §18）；连同之前的阅读页滚动条 + 上/下一章（`cb122ab`，v4.12.0）、删入书卡建议钮 + 阅读页章末改章条（`414b42f`）、改章题并入 `revise_chapter` + 去掉改稿留底（`a715650`）、只读模式 + 撤销点名闸（v4.11.0），现等用户新需求；
   「候选清单」与「等作者决定」均未排期，做之前先逐项重新核实证据。生产数值见「主 checkout 关键事实」；本轮真机验收四条见「待用户真机验收」。
@@ -47,7 +71,7 @@
   开发线只靠冒烟脚本验证主进程改动。合并回主 checkout 后再 deploy。
 - `npm run apk` = `build-apk.mjs`（v4.5 起两阶段）：先 `deploy.mjs --if-stale` 确保生产 server
   是当前源码的构建 → 出包 → **全部成功才**提交 `chore(release): vX` + 打 tag（失败回滚版本号）。
-- 冒烟回归全集：`npm test`（=build+`scripts/smoke-all.mjs`，27 套串行）；`npm run verify`
+- 冒烟回归全集：`npm test`（=build+`scripts/smoke-all.mjs`，28 套串行）；`npm run verify`
   = typecheck+lint+test，即完整门禁。输出很长——后台跑+重定向到文件+只看尾部。
 - 2026-12-02 基线：最近一次出包提交 `f02f416`（`chore(release): v4.13.0`，tag v4.13.0 已推送；其前的 `8901d58` 运行中插话 + 移除暂停 + 只读零追问 + 四项顺带修复、`cb122ab` 阅读页滚动条+上/下一章、`414b42f` 删建议钮+章末改章条、`a715650` 改章题并入 revise_chapter + 去掉改稿留底、`8e124fb` 撤销点名闸），
   与 origin 同步；生产 `/api/health` 自报 version 4.13.0 / `build.commit=f02f416` / `build.sourceHash=ffb2f88419b15785`
