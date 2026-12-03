@@ -11,7 +11,7 @@
  * 须先 npm run build（打的是 dist）。
  */
 import { spawn } from 'node:child_process'
-import { mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -306,6 +306,15 @@ try {
   )
   /** 与 tools.ts 的 clipGuide 同一套截断 */
   const clip = (s, n = 3000) => (s.length > n ? `${s.slice(0, n)}…（截断）` : s)
+  // 手机端不进 dist：直接看源码里的标签表
+  const labelsSrc = readFileSync(
+    new URL('../mobile/src/pages/write/labels.ts', import.meta.url),
+    'utf8'
+  )
+  ok(
+    /^\s*update_chapter_guide:\s*'章节指引',?\s*$/m.test(labelsSrc),
+    '⓪ 手机端 TOOL_LABEL 含 update_chapter_guide（章节指引）'
+  )
 
   const book = await invoke('book:create', { title: '章节指引冒烟之书', targetWords: 800 })
   const lineId = book.activeLineId
