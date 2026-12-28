@@ -932,11 +932,16 @@ export function updateCharacterTags(
   return getCharacter(id)
 }
 
-/** 人设 data 浅合并（只改传入的顶层键，未传键保留原值） */
-export function updateCharacterData(id: string, merge: Record<string, unknown>): Character | null {
+/** 人设 data 浅合并（只改传入的顶层键，未传键保留原值）；deleteKeys 删顶层键（不存在的键静默跳过） */
+export function updateCharacterData(
+  id: string,
+  merge: Record<string, unknown>,
+  deleteKeys: string[] = []
+): Character | null {
   const old = getCharacter(id)
   if (!old) return null
   const next = { ...old.data, ...merge }
+  for (const k of deleteKeys) delete next[k]
   getDb()
     .prepare('UPDATE characters SET data = ?, updated_at = ? WHERE id = ?')
     .run(JSON.stringify(next), Date.now(), id)

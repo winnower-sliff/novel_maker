@@ -1,10 +1,23 @@
 # 任务交接板
 
-## 当前状态：空闲（2026-12-28）
+## 当前状态：进行中——人设卡工具改进（2026-12-28，开发线 `character-tool`，分支 `feat/character-tool`）
+
+- 需求（用户原话「读日志，可以发现修改人设卡的工具不够好用，修改一下」；grillme 已确认 A+B）：①统一 `resolveCharacter(lineId, ref)`——先 `store.getCharacter(ref)`，不中再 `byCallName(lineId, ref)`（本名精确 → 别称 → 共用回 sharedCallName「指代不明」），覆盖五个人物工具（get_character / patch_character_state / update_character_data / update_character_tags / save_character 的改路径），工具描述同步改写（实锤：12-28 17:45:47 模型把名字「菲林」填进 `patch_character_state` 的 `characterId` 字段 → 不认 → 失败被迫 list 重试）；②`update_character_data` 加 `delete: string[]` 删顶层键（用户确认的语义，与 update_character_tags add/delete 同风格）+ 回执回显 merge/delete 后的实际键值（省「update → 再 get 1425 字 blob 验证」，实锤 12-28 19:37:43/51 两连发 + 19:38:36 再 get）。不改 get_character 的整份返回。无新工具无改名 → **不出 APK**。
+- 计划：
+  - [x] ① tools.ts 新增 `resolveCharacter` helper（放 sharedCallName 之后，约 690–714），五个 case 改用它（get_character 保留独立 name 参数兼容、patch_character_state 保留 name 兜底；save_character 的 rawId 解析后回填真 id）
+  - [x] ② tools.ts `update_character_data`：input_schema 加 `delete` 数组、required 放宽为只必传 id；case 实现 merge+delete（至少传一个否则拒）；store.`updateCharacterData(id, merge, deleteKeys?)` 第三参删顶层键（不存在的键静默过）
+  - [x] ③ 回执回显：合并后的键值（每值 JSON 截 200）+ 已删键 + 现有人设键
+  - [x] ④ 新冒烟 `scripts/smoke-character-tool.mjs`（直调 dist/execTool，25 断言全绿；曾抓出 update_character_tags 漏改 `target.id` 致 tags 落空）
+  - [x] ⑤ AGENTS.md 冒烟清单补一行 + 全书检索段补「五个人物工具 id 字段经 resolveCharacter 认本名/别称」；手机端无改动（labels 不动）
+  - [ ] ⑥ `npm run verify` 全绿 → commit `fix(agent): 人物工具认名字 + 人设删键与回执回显` → push → 主 checkout merge --no-ff → push → 删分支 → worktree_remove → 主 checkout deploy（只改主进程，**不出 APK**）→ 清回空闲模板 → 删探针 `%LOCALAPPDATA%/Temp/opencode/char-probe*.mjs` 与 `char-probe.out`
+- 门禁现状：typecheck 绿、lint:fix 绿（余 2 infos 为历史存量，非本次文件）、build 绿（指纹 ba5dede8a5f17285）；smoke-character-tool 25/0 绿。
+- 下一步：后台跑 `npm run verify`（重定向 `%LOCALAPPDATA%/Temp/opencode/verify-char.log`）→ 全绿后按 ⑥ 收线。
+
+## 上一状态（空闲，2026-12-28）
 
 - 「事件清单 + 改事件工具」**已收线**（合并 `69100e0`，开发线 `event-tool` / 分支 `feat/event-tool`，均已删；电脑端已部署、随 APK v4.16.0 上线，release `ef4caf4` tag v4.16.0）：导演新增 `list_events`（读）与 `update_event`（改 / 删单条事件）两个 agent 工具，改稿推翻旧设定后导演能自己修正事件时间线；生产 `/api/health` 自报 4.16.0 / `ef4caf4` / 指纹 `e86a35b11ff4e7f0`（PID 36056），与 `node scripts/build-info.mjs --print` 一致（生产不落后）。
 - 本轮真机验收两条见「待用户真机验收」首行（工具卡中文名「事件清单」「改事件」；导演列出某章事件并改 / 删一条，改后卡片提醒会被后台重抽覆盖）。
-- 「候选清单」与「等作者决定」均未排期，做之前先逐项重新核实证据。生产数值见「主 checkout 关键事实」。现等用户新需求。
+- 「候选清单」与「等作者决定」均未排期，做之前先逐项重新核实证据。生产数值见「主 checkout 关键事实」。
 
 ## 上一状态（空闲，2026-12-03）
 
