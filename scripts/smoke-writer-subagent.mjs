@@ -520,6 +520,7 @@ try {
       'get_character',
       'get_card',
       'read_chapter',
+      'list_events',
       'read_sample',
       'submit_draft',
       'revise_draft',
@@ -535,7 +536,7 @@ try {
     ok(
       need.every((t) => names.includes(t)) &&
         banned.every((t) => !names.includes(t)) &&
-        names.length === 15,
+        names.length === 16,
       `写手工具=只读 + 交稿三件套，没有写类工具（共 ${names.length} 个）`
     )
   }

@@ -4,7 +4,9 @@ import type {
   Chapter,
   Character,
   CharacterState,
+  EventKind,
   ForeshadowStatus,
+  StoryEvent,
   ToolDef
 } from '../../shared/types.js'
 import { snapshotDb } from '../db.js'
@@ -56,6 +58,7 @@ export const READ_TOOLS: ReadonlySet<string> = new Set([
   'get_book_config',
   'list_chapters',
   'read_chapter',
+  'list_events',
   'list_cards',
   'get_card',
   'list_characters',
@@ -182,6 +185,21 @@ export function toolDefs(): ToolDef[] {
           q: { type: 'string', description: '关键词定位：跳到该词首次出现处读前后文' },
           from: { type: 'number', description: '从第几字起读（0 起）' },
           full: { type: 'boolean', description: 'true=不截断全文' }
+        }
+      }
+    },
+    {
+      name: 'list_events',
+      description:
+        '列一章的事件时间线（系统按正文自动抽取的参考材料，以正文为准）：每条带 id / 序号 / 类型 / 涉及人物 / 地点 / 一句话描述 / 原句。改某条事件前先看 id；update_event 改。',
+      input_schema: {
+        type: 'object',
+        properties: {
+          chapterId: {
+            type: 'string',
+            description:
+              '章节 id（list_chapters 里有）、「第N章」序号、章题或「last」；不传=最新一章'
+          }
         }
       }
     },
@@ -527,6 +545,30 @@ export function toolDefs(): ToolDef[] {
       }
     },
     {
+      name: 'update_event',
+      description:
+        '改 / 删一条事件时间线（改稿推翻了旧设定、某条事件的描述不再对时用）：description=一句话描述，kind=event|relation|place|foreshadow，characters=涉及人物（数组或「甲、乙」这样的字符串），place=地点。部分更新，只传要改的字段。delete:true=删除这条（必须单独用，不能与其他修改同一次提交）。改的是系统抽取的参考材料；后台按最新正文重抽会覆盖这里的修改。',
+      input_schema: {
+        type: 'object',
+        properties: {
+          eventId: { type: 'string', description: '事件 id（list_events 返回里有）' },
+          description: { type: 'string', description: '一句话描述（改写）' },
+          kind: {
+            type: 'string',
+            description: 'event 发生的事 / relation 关系变化 / place 地点转移 / foreshadow 伏笔'
+          },
+          characters: {
+            type: 'array',
+            items: { type: 'string' },
+            description: '涉及人物，整组替换；也可传「甲、乙」这样的字符串（顿号 / 逗号分隔）'
+          },
+          place: { type: 'string', description: '地点（传空串=清空地点）' },
+          delete: { type: 'boolean', description: 'true=删除这条事件；必须单独用' }
+        },
+        required: ['eventId']
+      }
+    },
+    {
       name: 'update_chapter_guide',
       description:
         '章节指引：每章一份「写给这一章的要求」——动笔前定下的设计与作者对这一章的要求。写手写这一章时带着它，read_chapter 也会带回它，免得写到后期忘了很久之前为某一章定的设计。两种目标：传 chapterId（章节 id /「第N章」/ 章题 /「last」）= 改那一章的指引；不传 = 本线「下一章」的要求槽（作者提前为还没写的章提的要求：写下一章时自动带给写手，入书后并进那一章的指引）。三种改法三选一：append 在末尾加一段（作者追加要求）、set 整体替换（重写这份指引）、clear:true 清空。用法：作者对还没写的章提了要求而这次不动笔 → 当场 append 到槽里，别只留在聊天里；改稿前作者提的新要求先 append 进该章指引再动手；作者推翻了旧设计就顺手改 / 清那份指引。单次 1-8000 字，指引全文上限 8000 字。',
@@ -741,6 +783,58 @@ function refuse(summary: string, data: string): ToolResult {
   return { ok: false, summary, data: `${data}（这条内容没有保存，修正后重新调用）` }
 }
 
+// ── 事件时间线（list_events / update_event） ─────────────────────────────────
+
+/** update_event 的 data 固定带的提醒：改的是系统抽取的参考材料，后台重抽会覆盖 */
+const EVENT_REMIND =
+  '注意：后台会按最新正文重抽事件时间线（正文指纹变了就会重抽），你这里的修改可能被重抽覆盖；改了设定后建议顺手 revise_chapter 或在聊天里说明，让正文与事件一致。'
+
+/** 「第 N 章《title》」：N 按这一章所在线的有效章序列算（按 id 直达的章可以在别的线上） */
+function chapterLabel(chapter: Chapter): string {
+  const pos = store.effectiveChapters(chapter.lineId).findIndex((c) => c.id === chapter.id) + 1
+  return `第 ${pos} 章《${chapter.title}》`
+}
+
+/** 一条事件的展示行（list_events 的清单与 update_event 的回执共用） */
+function eventRow(e: StoryEvent): string {
+  const meta = [
+    e.characters.length ? `人物：${e.characters.join('、')}` : '',
+    e.place ? `地点：${e.place}` : ''
+  ]
+    .filter(Boolean)
+    .join('；')
+  return `${e.seq}. [${e.kind}] ${e.description}${meta ? `（${meta}）` : ''}\n   原句：「${clip(e.evidence, 120)}」\n   (id=${e.id})`
+}
+
+const EVENT_KINDS: ReadonlySet<string> = new Set(['event', 'relation', 'place', 'foreshadow'])
+
+/** kind 收窄到四类：认 slug，也认中文关键词（与抽取侧 archive 的宽容口径一致） */
+function parseEventKind(v: unknown): { kind: EventKind } | { problem: string } {
+  const s = typeof v === 'string' ? v.trim().toLowerCase() : ''
+  if (EVENT_KINDS.has(s)) return { kind: s as EventKind }
+  if (s.includes('关系')) return { kind: 'relation' }
+  if (s.includes('地点')) return { kind: 'place' }
+  if (s.includes('伏笔')) return { kind: 'foreshadow' }
+  if (s.includes('事件')) return { kind: 'event' }
+  return {
+    problem: `kind 要是 event / relation / place / foreshadow 之一（这次传了「${brief(String(v ?? ''), 30)}」）。`
+  }
+}
+
+/** characters：数组或「甲、乙」字符串都收（整组替换）；解析不出人名就退回重发 */
+function parseEventCharacters(v: unknown): { names: string[] } | { problem: string } {
+  const raw = Array.isArray(v)
+    ? v.map((x) => String(x))
+    : typeof v === 'string'
+      ? v.split(/[、，,]/)
+      : null
+  if (!raw)
+    return { problem: 'characters 要是人名数组，或「甲、乙」这样的字符串（顿号 / 逗号分隔）。' }
+  const names = raw.map((s) => s.trim()).filter(Boolean)
+  if (!names.length) return { problem: 'characters 里没有解析出人名，至少要给一个。' }
+  return { names }
+}
+
 export function execTool(name: string, input: Record<string, unknown>, ctx: ToolCtx): ToolResult {
   switch (name) {
     case 'get_book_config': {
@@ -823,6 +917,27 @@ export function execTool(name: string, input: Record<string, unknown>, ctx: Tool
         ok: true,
         summary: `读《${c.title}》${loc ? '片段' : ''}`,
         data: `${guideBlock}《${c.title}》（${c.wordCount}字）${loc}${N}${body}`
+      }
+    }
+    case 'list_events': {
+      const { lineId } = ctxLine(ctx)
+      const resolved = resolveChapterRef(lineId, input.chapterId ?? 'last')
+      if ('problem' in resolved) return { ok: false, summary: '章节不存在', data: resolved.problem }
+      const c = resolved.chapter
+      const label = chapterLabel(c)
+      const events = store.listEvents([c.id])
+      if (!events.length)
+        return {
+          ok: true,
+          summary: `查事件：${label} 0 条`,
+          data: `${label}还没抽取过事件时间线（入书后后台自动抽）。事件是系统按正文整理的参考材料，以正文为准。`
+        }
+      return {
+        ok: true,
+        summary: `查事件：${label} ${events.length} 条`,
+        data: `${label}的事件时间线（系统按正文抽取的参考材料，以正文为准）：${N}${events
+          .map(eventRow)
+          .join(N)}`
       }
     }
     case 'list_cards': {
@@ -1324,6 +1439,93 @@ export function execTool(name: string, input: Record<string, unknown>, ctx: Tool
         summary: `改前情梗概：${r.hits} 处`,
         data: `已改 ${r.hits} 处。改后的前情梗概：\n${clip(r.content, RECAP_CLIP)}`,
         card: `改了 ${r.hits} 处：\n${list}`
+      }
+    }
+    case 'update_event': {
+      const id = typeof input.eventId === 'string' ? input.eventId.trim() : ''
+      if (!id) return refuse('要传 eventId', '要传 eventId（list_events 返回里的 id）。')
+      const del = input.delete === true
+      const descRaw = typeof input.description === 'string' ? input.description : undefined
+      const kindRaw = typeof input.kind === 'string' ? input.kind.trim() : undefined
+      const placeRaw = typeof input.place === 'string' ? input.place : undefined
+      const charsGiven = input.characters !== undefined && input.characters !== null
+      if (
+        del &&
+        (descRaw !== undefined || kindRaw !== undefined || charsGiven || placeRaw !== undefined)
+      )
+        return refuse(
+          '删除与其他修改不能同一次提交',
+          'delete:true 这一条只删事件，description / kind / characters / place 的修改另发一次 update_event。'
+        )
+      if (
+        !del &&
+        descRaw === undefined &&
+        kindRaw === undefined &&
+        !charsGiven &&
+        placeRaw === undefined
+      )
+        return refuse(
+          '没有给出任何修改',
+          'description / kind / characters / place 至少传一个要改的字段，或 delete:true 删除这条事件。'
+        )
+      const ev = store.getEvent(id)
+      if (!ev)
+        return {
+          ok: false,
+          summary: '事件不存在',
+          data: `事件 id「${brief(id, 40)}」不存在，先用 list_events 查当前事件与 id。`
+        }
+      const chapter = store.getChapter(ev.chapterId)
+      const label = chapter ? chapterLabel(chapter) : `章 id=${ev.chapterId}`
+      if (del) {
+        store.deleteEvent(id)
+        console.log(
+          `[archive] 导演删除事件（${label}）：「${brief(ev.description, 60)}」(id=${id})；已落库的人物所知保留`
+        )
+        return {
+          ok: true,
+          summary: `删事件「${brief(ev.description, 30)}」`,
+          data: `已删除事件「${ev.description}」(id=${id})（${label}）。已落库的人物「得知」清单不受影响（那是人物记忆，不随事件删除）。${N}${EVENT_REMIND}`,
+          card: `已删除：[${ev.kind}] ${brief(ev.description, 60)}`
+        }
+      }
+      const patch: store.EventPatch = {}
+      const changes: string[] = []
+      if (descRaw !== undefined) {
+        const d = descRaw.trim()
+        if (!d) return refuse('描述不能是空白', 'description 要写一句话描述事件。')
+        patch.description = d
+        changes.push(`描述 →「${d}」`)
+      }
+      if (kindRaw !== undefined) {
+        const k = parseEventKind(kindRaw)
+        if ('problem' in k) return refuse('kind 不认识', k.problem)
+        patch.kind = k.kind
+        changes.push(`类型 → ${k.kind}`)
+      }
+      if (charsGiven) {
+        const c = parseEventCharacters(input.characters)
+        if ('problem' in c) return refuse('characters 不认识', c.problem)
+        patch.characters = c.names
+        changes.push(`人物 → ${c.names.join('、')}`)
+      }
+      if (placeRaw !== undefined) {
+        patch.place = placeRaw.trim()
+        changes.push(`地点 →「${patch.place || '（无）'}」`)
+      }
+      const updated = store.updateEvent(id, patch)
+      if (!updated)
+        return {
+          ok: false,
+          summary: '事件不存在',
+          data: `事件 id「${brief(id, 40)}」不存在（可能刚被后台重抽换掉），先用 list_events 查当前事件与 id。`
+        }
+      console.log(`[archive] 导演修改事件（${label}）：${changes.join('；')}（id=${id}）`)
+      return {
+        ok: true,
+        summary: `改事件（${label}）：${changes.length} 处`,
+        data: `已改 ${changes.length} 处：${N}${changes.map((c) => `· ${c}`).join(N)}${N}改后这条事件：${N}${eventRow(updated)}${N}${EVENT_REMIND}`,
+        card: changes.join('；')
       }
     }
     case 'update_chapter_guide': {

@@ -1,6 +1,20 @@
 # 任务交接板
 
-## 当前状态：空闲（2026-12-03）
+## 当前状态：进行中——事件清单 + 改事件工具（开发线 `event-tool` / 分支 `feat/event-tool`，自 7a05b2c 开出）
+
+给导演加 `list_events`（读）与 `update_event`（改 / 删单条事件）两个 agent 工具：改稿推翻旧设定后导演能自己修正事件时间线。
+起因：事件时间线只有后台抽取一条入口，导演只能经 `search_project` 间接看到、没有修正通道。
+
+- [x] `store.ts`：`getEvent` / `updateEvent`（部分更新语义）/ `deleteEvent`（FK 开着时 `event_id=''` 过不了校验、直删又级联清「得知」——事务内临时关本连接 FK 检查完成「置空引用 + 删行」，提交后恢复；已落库的所知是人物记忆，保留）
+- [x] `agent/tools.ts`：`list_events` 进 `READ_TOOLS`（只读白名单与调查员清单自动放行；`resolveChapterRef` 同款解析、不传 = 最新一章、没抽过回说明文案）；`update_event`（部分更新；characters 数组或「甲、乙」字符串；`delete:true` 必须单独用；全空参拒；eventId 不存在引导先 `list_events`；data 固定带「后台重抽会覆盖」提醒；成功记 `[archive]` 日志）；入参全部声明在 `input_schema.properties`
+- [x] `mobile/src/pages/write/labels.ts`：`list_events: '事件清单'`、`update_event: '改事件'`（手机端有改动 → 合并后主线要出 APK）
+- [x] `scripts/smoke-event-tool.mjs`（服务 3953 / 桩 3954——窗口内其余端口已被现有冒烟占用）：27 断言全过（TOOL_LABEL、READ_TOOLS、入参声明、list_events 各解析路径与空文案、update_event 改 / 删 / 拒形态、删事件后 `character_knowledge` 保留（event_id 置空）、`[archive]` 日志、只读拦截）
+- [x] `scripts/smoke-writer-subagent.mjs` 顺手同步：写手读工具数 15 → 16（`list_events` 进 `READ_TOOLS` 的连带），need 清单补 `list_events`；AGENTS.md 写手段「12 个读工具」改 13
+- [x] `AGENTS.md`：事件段加一行工具说明（list_events 进 READ_TOOLS）+ 冒烟清单加 smoke-event-tool 行
+- [x] 门禁：typecheck ✓ / lint ✓ / build ✓ → 新冒烟 27/27 ✓ → `npm run verify` 全绿（30 套 0 失败，日志 `C:\Users\14270\AppData\Local\Temp\opencode\verify-event.log`）
+- [ ] commit（`feat(agent): 事件清单与改事件工具`）+ push；**不** merge 回主分支、不 deploy / apk（手机端有改动，合并后由主线出包）
+
+## 上一状态（空闲，2026-12-03）
 
 - 「章节指引 + 裁纪要校对」**已收线**（合并 `72c6a69`，电脑端已部署、随 APK v4.15.0 上线，release `1e728a2` tag v4.15.0，DECISIONS §20）；连同之前的派生缓存由导演自改（合并 `9a0ed9e`、随 APK v4.14.0 上线，release `b2a0286`）、运行中插话 + 移除暂停 + 只读零追问 + 四项顺带修复（`8901d58`，v4.13.0）、阅读页滚动条 + 上/下一章（`cb122ab`，v4.12.0）、删入书卡建议钮 + 阅读页章末改章条（`414b42f`）、改章题并入 `revise_chapter` + 去掉改稿留底（`a715650`）、只读模式 + 撤销点名闸（v4.11.0），现等用户新需求；
   「候选清单」与「等作者决定」均未排期，做之前先逐项重新核实证据。生产数值见「主 checkout 关键事实」；本轮真机验收两条见「待用户真机验收」。

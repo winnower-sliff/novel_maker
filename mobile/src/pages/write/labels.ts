@@ -15,6 +15,8 @@ export const TOOL_LABEL: Record<string, string> = {
   list_samples: '翻范文',
   read_sample: '读范文',
   search_project: '检索',
+  list_events: '事件清单',
+  update_event: '改事件',
   list_lines: '看剧情线',
   get_character: '看人物详情',
   save_card: '存设定卡',
