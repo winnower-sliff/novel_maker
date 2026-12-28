@@ -1,18 +1,10 @@
 # 任务交接板
 
-## 当前状态：进行中——事件清单 + 改事件工具（开发线 `event-tool` / 分支 `feat/event-tool`，自 7a05b2c 开出）
+## 当前状态：空闲（2026-12-28）
 
-给导演加 `list_events`（读）与 `update_event`（改 / 删单条事件）两个 agent 工具：改稿推翻旧设定后导演能自己修正事件时间线。
-起因：事件时间线只有后台抽取一条入口，导演只能经 `search_project` 间接看到、没有修正通道。
-
-- [x] `store.ts`：`getEvent` / `updateEvent`（部分更新语义）/ `deleteEvent`（FK 开着时 `event_id=''` 过不了校验、直删又级联清「得知」——事务内临时关本连接 FK 检查完成「置空引用 + 删行」，提交后恢复；已落库的所知是人物记忆，保留）
-- [x] `agent/tools.ts`：`list_events` 进 `READ_TOOLS`（只读白名单与调查员清单自动放行；`resolveChapterRef` 同款解析、不传 = 最新一章、没抽过回说明文案）；`update_event`（部分更新；characters 数组或「甲、乙」字符串；`delete:true` 必须单独用；全空参拒；eventId 不存在引导先 `list_events`；data 固定带「后台重抽会覆盖」提醒；成功记 `[archive]` 日志）；入参全部声明在 `input_schema.properties`
-- [x] `mobile/src/pages/write/labels.ts`：`list_events: '事件清单'`、`update_event: '改事件'`（手机端有改动 → 合并后主线要出 APK）
-- [x] `scripts/smoke-event-tool.mjs`（服务 3953 / 桩 3954——窗口内其余端口已被现有冒烟占用）：27 断言全过（TOOL_LABEL、READ_TOOLS、入参声明、list_events 各解析路径与空文案、update_event 改 / 删 / 拒形态、删事件后 `character_knowledge` 保留（event_id 置空）、`[archive]` 日志、只读拦截）
-- [x] `scripts/smoke-writer-subagent.mjs` 顺手同步：写手读工具数 15 → 16（`list_events` 进 `READ_TOOLS` 的连带），need 清单补 `list_events`；AGENTS.md 写手段「12 个读工具」改 13
-- [x] `AGENTS.md`：事件段加一行工具说明（list_events 进 READ_TOOLS）+ 冒烟清单加 smoke-event-tool 行
-- [x] 门禁：typecheck ✓ / lint ✓ / build ✓ → 新冒烟 27/27 ✓ → `npm run verify` 全绿（30 套 0 失败，日志 `C:\Users\14270\AppData\Local\Temp\opencode\verify-event.log`）
-- [x] commit（`bbc7f5c` feat(agent): 事件清单与改事件工具）+ push（origin/feat/event-tool）；**不** merge 回主分支、不 deploy / apk（手机端有改动，合并后由主线出包）——本线到此为止，合并 / 出包 / 部署由主 checkout 做
+- 「事件清单 + 改事件工具」**已收线**（合并 `69100e0`，开发线 `event-tool` / 分支 `feat/event-tool`，均已删；电脑端已部署、随 APK v4.16.0 上线，release `ef4caf4` tag v4.16.0）：导演新增 `list_events`（读）与 `update_event`（改 / 删单条事件）两个 agent 工具，改稿推翻旧设定后导演能自己修正事件时间线；生产 `/api/health` 自报 4.16.0 / `ef4caf4` / 指纹 `e86a35b11ff4e7f0`（PID 36056），与 `node scripts/build-info.mjs --print` 一致（生产不落后）。
+- 本轮真机验收两条见「待用户真机验收」首行（工具卡中文名「事件清单」「改事件」；导演列出某章事件并改 / 删一条，改后卡片提醒会被后台重抽覆盖）。
+- 「候选清单」与「等作者决定」均未排期，做之前先逐项重新核实证据。生产数值见「主 checkout 关键事实」。现等用户新需求。
 
 ## 上一状态（空闲，2026-12-03）
 
@@ -36,7 +28,7 @@
 
 ## 上一状态（空闲，2026-12-02 午）
 
-- 主分支提交链（first-parent，新→旧）：`1e728a2`（release v4.15.0）← `72c6a69`（章节指引 + 裁纪要校对 合并）← `d24a623`（清回空闲）← `b2a0286`（release v4.14.0）← `9a0ed9e`（派生缓存由导演自改 合并）← `6065a48`（清回空闲）← `f02f416`（release v4.13.0）← `8901d58`（运行中插话 + 移除暂停 + 只读零追问 + 四项顺带修复 合并）← `99621c4`（清回空闲）← `f1d64f0`（release v4.12.0）← `cb122ab`（阅读页滚动条+上/下一章 合并）← `414b42f`（删建议钮+章末改章条 合并）← `a715650`（改章题并入 revise_chapter、去掉改稿留底 合并）← `fbb45eb`（release v4.11.0）← `61f2752` ← `4fc8ba6`（只读模式 + 暂停合并）← `80fa177` ← `c95f5e6` ←
+- 主分支提交链（first-parent，新→旧）：`ef4caf4`（release v4.16.0）← `69100e0`（事件清单与改事件工具 合并）← `7a05b2c`（清回空闲）← `1e728a2`（release v4.15.0）← `72c6a69`（章节指引 + 裁纪要校对 合并）← `d24a623`（清回空闲）← `b2a0286`（release v4.14.0）← `9a0ed9e`（派生缓存由导演自改 合并）← `6065a48`（清回空闲）← `f02f416`（release v4.13.0）← `8901d58`（运行中插话 + 移除暂停 + 只读零追问 + 四项顺带修复 合并）← `99621c4`（清回空闲）← `f1d64f0`（release v4.12.0）← `cb122ab`（阅读页滚动条+上/下一章 合并）← `414b42f`（删建议钮+章末改章条 合并）← `a715650`（改章题并入 revise_chapter、去掉改稿留底 合并）← `fbb45eb`（release v4.11.0）← `61f2752` ← `4fc8ba6`（只读模式 + 暂停合并）← `80fa177` ← `c95f5e6` ←
   `8e124fb`（撤销点名闸）← `31b2f83` ← `26a4ba6`（健壮性修复上线后清回空闲）← `6a2e3f3`（健壮性修复合并）← `72df7ac`（开线文档）← `1fa7576`（阶段三上线后清回空闲）←
   `d2e7f9c`（部署冒烟端口窗口防护）← `4e1ccd9`（阶段三收尾补丁合并）← `009caad` ← `c462aaa`（阶段三合并）← `c979d6a` ← `cf94885` ←
   `189708b`（阶段二补强三轮修正合并）← `5ed5102`（二轮修正合并）← `f6cdd02`（阶段二补强合并）← `ca09885` ← `5700572` ←
@@ -75,16 +67,16 @@
   开发线只靠冒烟脚本验证主进程改动。合并回主 checkout 后再 deploy。
 - `npm run apk` = `build-apk.mjs`（v4.5 起两阶段）：先 `deploy.mjs --if-stale` 确保生产 server
   是当前源码的构建 → 出包 → **全部成功才**提交 `chore(release): vX` + 打 tag（失败回滚版本号）。
-- 冒烟回归全集：`npm test`（=build+`scripts/smoke-all.mjs`，29 套串行）；`npm run verify`
+- 冒烟回归全集：`npm test`（=build+`scripts/smoke-all.mjs`，30 套串行）；`npm run verify`
   = typecheck+lint+test，即完整门禁。输出很长——后台跑+重定向到文件+只看尾部。
-- 2026-12-03（章节指引上线后）基线：最近一次出包提交 `1e728a2`（`chore(release): v4.15.0`，tag v4.15.0 已推送；其前的 `72c6a69` 章节指引 + 裁纪要校对合并、`d24a623` 派生缓存清回空闲、`b2a0286` release v4.14.0、`9a0ed9e` 派生缓存由导演自改、`8901d58` 运行中插话 + 移除暂停 + 只读零追问 + 四项顺带修复、`cb122ab` 阅读页滚动条+上/下一章、`414b42f` 删建议钮+章末改章条、`a715650` 改章题并入 revise_chapter + 去掉改稿留底、`8e124fb` 撤销点名闸），
-  与 origin 同步；生产 `/api/health` 自报 version 4.15.0 / `build.commit=1e728a2` / `build.sourceHash=958e0c1d394998c2`（PID 14732）
-  ——刚部署完、release bump 之前读到的是 4.14.0 / `72c6a69`，`buildInfo()` 在指纹一致时改用磁盘上回填了版本号的那份，出包后自报就变成 `1e728a2`（PID 会变，不要写死，需要时查 health），指纹与 `node scripts/build-info.mjs --print` 一致（生产不落后）；
-  手机端更新源 APK **v4.15.0-202612031533**（versionCode 29938053，4325087 字节，约 4.1 MB；手机端这轮只多一个中文标签——时间轴上 `update_chapter_guide` 卡显示「章节指引」，章节指引的主进程改动随电脑端部署生效；v4.14.0 含 `patch_recap` 中文名「改前情梗概」；v4.13.0 含运行中插话提示（「（会插进当前任务）」占位 + 插话气泡下状态行）与暂停入口移除；v4.12.0 含阅读页滚动条 + 上/下一章快捷键、只读钮 + 暂停 / 继续、写作页入书卡去快捷入口、删入书卡建议钮、删阅读页章末改章条；
-  v4.10.0 含移除 GLM + 长期记忆阶段一 + 写作链路简化；v4.8.0 含首页重设计 + 底部导航 + 范文功能重做）。冒烟回归全集现为 **29 套**（本轮新增 `smoke-chapter-guide`）。
+- 2026-12-28（事件工具上线后）基线：最近一次出包提交 `ef4caf4`（`chore(release): v4.16.0`，tag v4.16.0 已推送；其前的 `69100e0` 事件清单与改事件工具合并、`7a05b2c` 清回空闲、`1e728a2` release v4.15.0、`72c6a69` 章节指引 + 裁纪要校对合并、`d24a623` 派生缓存清回空闲、`b2a0286` release v4.14.0、`9a0ed9e` 派生缓存由导演自改、`8901d58` 运行中插话 + 移除暂停 + 只读零追问 + 四项顺带修复、`cb122ab` 阅读页滚动条+上/下一章、`414b42f` 删建议钮+章末改章条、`a715650` 改章题并入 revise_chapter + 去掉改稿留底、`8e124fb` 撤销点名闸），
+  与 origin 同步；生产 `/api/health` 自报 version 4.16.0 / `build.commit=ef4caf4` / `build.sourceHash=e86a35b11ff4e7f0`（PID 36056）
+  ——刚部署完、release bump 之前读到的是 4.15.0 / `69100e0`，`buildInfo()` 在指纹一致时改用磁盘上回填了版本号的那份，出包后自报就变成 `ef4caf4`（PID 会变，不要写死，需要时查 health），指纹与 `node scripts/build-info.mjs --print` 一致（生产不落后）；
+  手机端更新源 APK **v4.16.0-202612281711**（versionCode 29974151，4325120 字节，约 4.1 MB；手机端这轮只多两个中文标签——时间轴上 `list_events` / `update_event` 卡显示「事件清单」「改事件」，事件工具的主进程改动随电脑端部署生效；v4.15.0 含 `update_chapter_guide` 中文名「章节指引」；v4.14.0 含 `patch_recap` 中文名「改前情梗概」；v4.13.0 含运行中插话提示（「（会插进当前任务）」占位 + 插话气泡下状态行）与暂停入口移除；v4.12.0 含阅读页滚动条 + 上/下一章快捷键、只读钮 + 暂停 / 继续、写作页入书卡去快捷入口、删入书卡建议钮、删阅读页章末改章条；
+  v4.10.0 含移除 GLM + 长期记忆阶段一 + 写作链路简化；v4.8.0 含首页重设计 + 底部导航 + 范文功能重做）。冒烟回归全集现为 **30 套**（本轮新增 `smoke-event-tool`）。
   `SCHEMA_VERSION` 现为 **7**（迁移 6→7 加了 `chapters.guide` / `lines.next_guide`；v6 加的 `chapter_versions.title` / `summary` 仍是死列——2026-12-02 已去掉整套改稿留底、不再写入，表成死表、已有 17 行保留，清不清等作者对 12-01 被改 6 章的决定；阶段三 4→5 的升级前快照 `backup-pre-migrate-20261201-120808.db` 已确认存在）。
   两本书现为 **7 章 / 1 章**（第 7 章是作者 12-01 夜里自己写的）、各绑 2 本范文。
-  用户若仍停在 4.7.0，需用浏览器打开 `http://100.100.62.8:3910/api/mobile/apk?vc=29938053` 安装（见「待用户真机验收」）。
+  用户若仍停在 4.7.0，需用浏览器打开 `http://100.100.62.8:3910/api/mobile/apk?vc=29974151` 安装（见「待用户真机验收」）。
 - **判断生产是否落后：比对 `/api/health` 的 `build.sourceHash` 与
   `node scripts/build-info.mjs --print`**（`npm run apk` 会自动 deploy，有任务在跑时拒绝重启）。
 - **在主 checkout 跑过 `npm test` / `npm run verify` 之后要记得部署**：两者都会重新 build、改写
@@ -96,9 +88,9 @@
   详见 AGENTS.md「冒烟」一节。
 - 拆提交后逐个中间提交验门禁的手法：`git worktree add --detach <tmp> <sha>` + `npm ci` + tsc 两套
   + biome；按依赖顺序提交（库层 → 调用层），强耦合的重构（如 jobs.ts+store.ts+loop.ts）合成一个提交。
-- 分支现状（2026-12-03 核对）：`git worktree list` = 本目录 + `E:\MyProject\novel_maker` 的 main；
+- 分支现状（2026-12-28 核对）：`git worktree list` = 本目录 + `E:\MyProject\novel_maker` 的 main；
   本地只剩 `feat/v2-rebuild` 与 `main`，远端只剩 `origin/feat/v2-rebuild` 与 `origin/main`
-  （健壮性开发线 `robust` / fix/agent-robustness、只读模式开发线 feat/readonly-mode、派生缓存开发线 `recap-fix` / fix/director-cache 都已合并并删除；`recap-fix` 目录被占用只剩空壳，无害）。
+  （健壮性开发线 `robust` / fix/agent-robustness、只读模式开发线 feat/readonly-mode、派生缓存开发线 `recap-fix` / fix/director-cache、事件工具开发线 `event-tool` / feat/event-tool 都已合并并删除；`recap-fix` / `event-tool` 目录被占用只剩空壳，无害）。
 - 上下文纪律：大文件分段读、读完即压缩；冒烟输出绝不直接进上下文。
 
 ## 开线坑（2026-11-25 实锤）
@@ -245,7 +237,9 @@
 - **F 首页重设计 + 底部导航 + 范文功能重做** `feat/home-nav`（合并 73304db，APK v4.8.0）：底部导航「写书 / 范文 / 设置」；写书页重设计；范文独立页 + 手机端 txt 分片上传
   （UTF-8 / GB18030 解码）+ 阅读层；新增 `scripts/smoke-sample-upload.mjs`。
 
-## 待用户真机验收（自动化测不了；2026-12-03 章节指引这轮加工具卡中文名 + 行为 = APK v4.15.0，同天派生缓存轮只多一个中文名 = v4.14.0，更早几轮只看行为）
+## 待用户真机验收（自动化测不了；2026-12-28 事件工具这轮加工具卡中文名 + 行为 = APK v4.16.0，此前几轮只看行为）
+
+- **事件清单 + 改事件（2026-12-28 上线，APK v4.16.0）**：①时间轴上两个工具卡显示中文名「事件清单」「改事件」，不是裸英文名；②在聊天里让导演列出某一章的事件清单、修改 / 删除其中一条——导演能办到，改 / 删后的卡片详情带「后台按最新正文重抽会覆盖」的提醒；被删事件上挂过的「得知」仍留在人物已知清单里（是人物记忆，不随删）。
 
 - **章节指引（2026-12-03 上线，APK v4.15.0）**：①对还没写的章提前在聊天里提要求（本次不动笔），隔天写那一章时看导演是否照办——看 `get_write_context` 的「下一章已登记的要求」被用上、新章确实按要求写；②隔几天再改稿，看导演是否照本章指引改、不再忘当初设计。
 - **派生缓存由导演自改（2026-12-03 上线，APK v4.14.0）**：①在聊天里让导演「按正文重写第 3/4/5/7 章纪要，并用 patch_recap 把前情梗概里的旧伏笔（黑气 / 补礼 / 暗藏利用之心）清掉」——
@@ -288,6 +282,11 @@
 - **阶段二上线后（2026-11-29 / 11-30）**：作者真实书稿（现有 7 章）回填的事件质量与耗时（抽查里每章 6–7 秒）；真实书稿的别称召回与已知清单质量、补问触发频率；
   真实任务简报下相关前情摘句是否贴切；聊天里导演是否愿意调 `search_project`（抽查里一种问法下它直接读章、没检索）。
 - **v4.9.0 起**（板上无复核记录）：合并梗概的实际质量与长度（目标 1500 字）；证据校验的真实退回率；聊天先查再答是否变慢；线上 chat 任务有无 failed（`reasoning_content` 回传）。
+
+## 事件记录（2026-12-28）
+
+1. **事件工具这轮部署**：`npm run deploy` 成功（旧 PID 12496 → 新 PID 36056，指纹 `e86a35b11ff4e7f0`）→ `npm run apk` 出 v4.16.0-202612281711（versionCode 29974151，4325120 字节约 4.1 MB）并自动提交 release `ef4caf4` 与 tag v4.16.0，APK 已部署为更新源并拷为项目根 `NovelMaker.apk`；
+   开发线 worktree `…/worktree/754ca1/event-tool` 删除时被占用只剩空壳（git 记录已清，无害）。
 
 ## 事件记录（2026-12-03）
 
