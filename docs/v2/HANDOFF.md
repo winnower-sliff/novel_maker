@@ -12,7 +12,7 @@
 - [x] `scripts/smoke-writer-subagent.mjs` 顺手同步：写手读工具数 15 → 16（`list_events` 进 `READ_TOOLS` 的连带），need 清单补 `list_events`；AGENTS.md 写手段「12 个读工具」改 13
 - [x] `AGENTS.md`：事件段加一行工具说明（list_events 进 READ_TOOLS）+ 冒烟清单加 smoke-event-tool 行
 - [x] 门禁：typecheck ✓ / lint ✓ / build ✓ → 新冒烟 27/27 ✓ → `npm run verify` 全绿（30 套 0 失败，日志 `C:\Users\14270\AppData\Local\Temp\opencode\verify-event.log`）
-- [ ] commit（`feat(agent): 事件清单与改事件工具`）+ push；**不** merge 回主分支、不 deploy / apk（手机端有改动，合并后由主线出包）
+- [x] commit（`bbc7f5c` feat(agent): 事件清单与改事件工具）+ push（origin/feat/event-tool）；**不** merge 回主分支、不 deploy / apk（手机端有改动，合并后由主线出包）——本线到此为止，合并 / 出包 / 部署由主 checkout 做
 
 ## 上一状态（空闲，2026-12-03）
 
