@@ -272,7 +272,10 @@ export function toolDefs(): ToolDef[] {
       input_schema: {
         type: 'object',
         properties: {
-          characterId: { type: 'string', description: '优先用 list_characters 返回的 id' },
+          characterId: {
+            type: 'string',
+            description: '人物 id 或本名/别称（list_characters 可查）'
+          },
           name: {
             type: 'string',
             description:
@@ -374,7 +377,10 @@ export function toolDefs(): ToolDef[] {
       input_schema: {
         type: 'object',
         properties: {
-          id: { type: 'string', description: '改人物时传' },
+          id: {
+            type: 'string',
+            description: '改人物时传：人物 id 或本名/别称（list_characters 可查）'
+          },
           name: { type: 'string', description: '人物名（新建必填；改名时传新名）' },
           role: { type: 'string', description: '一句话定位（主角/对手/导师…）' },
           tags: {
@@ -422,7 +428,7 @@ export function toolDefs(): ToolDef[] {
       input_schema: {
         type: 'object',
         properties: {
-          id: { type: 'string', description: 'list_characters 返回的 id' },
+          id: { type: 'string', description: '人物 id 或本名/别称（list_characters 可查）' },
           add: { type: 'array', items: { type: 'string' }, description: '要加的标签' },
           delete: { type: 'array', items: { type: 'string' }, description: '要删的标签' }
         },
@@ -432,17 +438,22 @@ export function toolDefs(): ToolDef[] {
     {
       name: 'update_character_data',
       description:
-        '改人物人设数据（你是谁：背景/外貌/性格/口癖等自由键值）。浅合并：只传要改的顶层键，未传键保留原值。整键替换语义——复杂键先 list_characters 读旧值改完再写。',
+        '改人物人设数据（你是谁：背景/外貌/性格/口癖等自由键值）。浅合并：只传要改的顶层键，未传键保留原值。整键替换语义——复杂键先 list_characters 读旧值改完再写。可传 delete 删掉废弃的顶层键。',
       input_schema: {
         type: 'object',
         properties: {
-          id: { type: 'string', description: 'list_characters 返回的 id' },
+          id: { type: 'string', description: '人物 id 或本名/别称（list_characters 可查）' },
           merge: {
             type: 'object',
             description: '要合并进去的键值对（如 {"外貌":"高瘦","口癖":"啧"}）'
+          },
+          delete: {
+            type: 'array',
+            items: { type: 'string' },
+            description: '要删的顶层人设键（如已废的「与某人关系」）'
           }
         },
-        required: ['id', 'merge']
+        required: ['id']
       }
     },
     {
@@ -452,11 +463,14 @@ export function toolDefs(): ToolDef[] {
       input_schema: {
         type: 'object',
         properties: {
-          characterId: { type: 'string', description: '优先用 list_characters 返回的 id' },
+          characterId: {
+            type: 'string',
+            description: '人物 id 或本名/别称（list_characters 可查）'
+          },
           name: {
             type: 'string',
             description:
-              '人物名兜底（没有 id 时按本名或别称匹配当前线；称呼被多人共用会被要求改用 id 或本名）'
+              '人物名兜底（没有 characterId 时按本名或别称匹配当前线；称呼被多人共用会被要求改用 id 或本名）'
           },
           patch: {
             type: 'object',
@@ -694,6 +708,24 @@ function sharedCallName(name: string, shared: Character[]): ToolResult {
     summary: `「${name}」指代不明`,
     data: `「${name}」是 ${who} 共用的称呼，不确定指谁。请改用人物 id 或本名`
   }
+}
+
+/**
+ * 人物引用统一解析：id / 本名 / 别称都认（线上实锤：模型常把名字填进 id 字段——
+ * 「人物 菲林 不存在」然后被迫 list 重试）。共用别称仍回指代不明，绝不静默选第一个。
+ */
+function resolveCharacter(
+  lineId: string,
+  ref: string
+): { character: Character } | { result: ToolResult } | null {
+  const byId = store.getCharacter(ref)
+  if (byId) {
+    return byId.lineId === lineId ? { character: byId } : null
+  }
+  const hit = byCallName(lineId, ref)
+  if (!hit) return null
+  if ('shared' in hit) return { result: sharedCallName(ref, hit.shared) }
+  return hit.character.lineId === lineId ? { character: hit.character } : null
 }
 
 function chapterLine(c: Chapter, i: number): string {
@@ -1037,7 +1069,12 @@ export function execTool(name: string, input: Record<string, unknown>, ctx: Tool
     case 'get_character': {
       const { lineId } = ctxLine(ctx)
       const id = typeof input.characterId === 'string' ? input.characterId : ''
-      let target = id ? store.getCharacter(id) : null
+      let target = null
+      if (id) {
+        const hit = resolveCharacter(lineId, id)
+        if (hit && 'result' in hit) return hit.result
+        target = hit?.character ?? null
+      }
       const name = input.name
       if (!target && typeof name === 'string' && name) {
         // 本名或别称都认：正文里叫「船娘」，作者和导演也多半这么叫
@@ -1230,9 +1267,16 @@ export function execTool(name: string, input: Record<string, unknown>, ctx: Tool
     }
     case 'save_character': {
       const { lineId } = ctxLine(ctx)
-      const isNew = !(typeof input.id === 'string' && input.id)
+      // id 字段传的是本名/别称也认（模型常这么填）；解析不了才当「不存在」报错
+      let rawId = typeof input.id === 'string' && input.id ? input.id : ''
+      if (rawId) {
+        const hit = resolveCharacter(lineId, rawId)
+        if (hit && 'result' in hit) return hit.result
+        if (hit?.character) rawId = hit.character.id
+      }
+      const isNew = !rawId
       const ch = store.saveCharacter({
-        id: isNew ? undefined : (input.id as string),
+        id: isNew ? undefined : rawId,
         lineId,
         name: typeof input.name === 'string' && input.name ? input.name : undefined,
         role: typeof input.role === 'string' ? input.role : undefined,
@@ -1254,11 +1298,13 @@ export function execTool(name: string, input: Record<string, unknown>, ctx: Tool
     case 'update_character_tags': {
       const { lineId } = ctxLine(ctx)
       const id = typeof input.id === 'string' ? input.id : ''
-      const target = store.getCharacter(id)
+      const hit = id ? resolveCharacter(lineId, id) : null
+      if (hit && 'result' in hit) return hit.result
+      const target = hit?.character ?? null
       if (!target || target.lineId !== lineId) {
         return { ok: false, summary: '人物不存在', data: `人物 ${id} 不存在（或不在当前线）` }
       }
-      const ch = store.updateCharacterTags(id, {
+      const ch = store.updateCharacterTags(target.id, {
         add: Array.isArray(input.add) ? (input.add as string[]) : undefined,
         delete: Array.isArray(input.delete) ? (input.delete as string[]) : undefined
       })
@@ -1271,16 +1317,37 @@ export function execTool(name: string, input: Record<string, unknown>, ctx: Tool
     case 'update_character_data': {
       const { lineId } = ctxLine(ctx)
       const id = typeof input.id === 'string' ? input.id : ''
-      const target = store.getCharacter(id)
+      const hit = id ? resolveCharacter(lineId, id) : null
+      if (hit && 'result' in hit) return hit.result
+      const target = hit?.character ?? null
       if (!target || target.lineId !== lineId) {
-        return { ok: false, summary: '人物不存在', data: `人物 ${id} 不存在（或不在当前线）` }
+        return {
+          ok: false,
+          summary: '人物不存在',
+          data: `人物 ${id} 不存在（或不在当前线），先 list_characters 看名单`
+        }
       }
       const merge = (input.merge as Record<string, unknown>) ?? {}
-      const ch = store.updateCharacterData(id, merge)
+      const deleteKeys = Array.isArray(input.delete)
+        ? (input.delete as unknown[]).filter((k): k is string => typeof k === 'string' && !!k)
+        : []
+      if (!Object.keys(merge).length && !deleteKeys.length) {
+        return {
+          ok: false,
+          summary: '没有改动',
+          data: 'merge 和 delete 至少传一个：merge 是要合并的顶层键值，delete 是要删的顶层人设键。'
+        }
+      }
+      const deleted = deleteKeys.filter((k) => k in target.data)
+      const ch = store.updateCharacterData(target.id, merge, deleteKeys)
+      // 回执回显改后的键值：模型不必再 get 一整份人设验证（线上实锤：改完再 get 回读）
+      const echo = Object.entries(merge).map(
+        ([k, v]) => `「${k}」= ${clip(JSON.stringify(v) ?? '', 200)}`
+      )
       return {
         ok: true,
         summary: `改「${target.name}」人设`,
-        data: `已合并人设键：${Object.keys(merge).join('、') || '(空)'}；现有人设键：${Object.keys(ch?.data ?? {}).join('、')}`
+        data: `已合并人设键：${Object.keys(merge).join('、') || '(无)'}；已删人设键：${deleted.join('、') || '(无)'}；现有人设键：${Object.keys(ch?.data ?? {}).join('、')}${echo.length || deleted.length ? `${N}${[...echo, ...deleted.map((k) => `「${k}」已删除`)].join(N)}` : ''}`
       }
     }
     case 'patch_character_state': {
@@ -1288,7 +1355,11 @@ export function execTool(name: string, input: Record<string, unknown>, ctx: Tool
       const patch = (input.patch as CharacterState) ?? {}
       let target = null
       const id = typeof input.characterId === 'string' ? input.characterId : ''
-      if (id) target = store.getCharacter(id)
+      if (id) {
+        const hit = resolveCharacter(lineId, id)
+        if (hit && 'result' in hit) return hit.result
+        target = hit?.character ?? null
+      }
       const patchName = input.name
       if (!target && typeof patchName === 'string' && patchName) {
         const hit = byCallName(lineId, patchName)
