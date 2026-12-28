@@ -1151,6 +1151,61 @@ export function listEvents(chapterIds: string[]): StoryEvent[] {
     .sort((a, b) => (order.get(a.chapterId) ?? 0) - (order.get(b.chapterId) ?? 0) || a.seq - b.seq)
 }
 
+/** 单条事件（按 id）；没有返回 null（导演的 update_event 工具用） */
+export function getEvent(id: string): StoryEvent | null {
+  const r = getDb().prepare('SELECT * FROM events WHERE id = ?').get(id) as
+    | Record<string, unknown>
+    | undefined
+  return r ? rowToEvent(r) : null
+}
+
+/** update_event 的部分更新：只给要改的字段，没传的保持原值（characters 传了就整组替换） */
+export interface EventPatch {
+  kind?: EventKind
+  characters?: string[]
+  place?: string
+  description?: string
+}
+
+/** 导演修改单条事件（部分更新）；事件不存在返回 null。不动 evidence 与 seq——原句来自正文，次序是章内的位置 */
+export function updateEvent(id: string, patch: EventPatch): StoryEvent | null {
+  const old = getEvent(id)
+  if (!old) return null
+  const next = {
+    kind: patch.kind ?? old.kind,
+    characters: patch.characters ?? old.characters,
+    place: patch.place ?? old.place,
+    description: patch.description ?? old.description
+  }
+  getDb()
+    .prepare('UPDATE events SET kind = ?, characters = ?, place = ?, description = ? WHERE id = ?')
+    .run(next.kind, JSON.stringify(next.characters), next.place, next.description, id)
+  return getEvent(id)
+}
+
+/**
+ * 导演删除单条事件；返回是否删了行。已落库的「得知」（character_knowledge.event_id 指向它）保留——
+ * 那是人物记忆，不随事件删除。FK 开着时 event_id 的 ON DELETE CASCADE 会连带删掉所知，而列本身 NOT NULL、
+ * 改成空串也过不了 FK 校验——所以在本连接上临时关掉 FK 检查完成「置空引用 + 删事件」（挂空引用无害：
+ * FK 只在写行时校验，读路径不查；事务提交后立即恢复）。
+ */
+export function deleteEvent(id: string): boolean {
+  const db = getDb()
+  db.exec('PRAGMA foreign_keys = OFF')
+  db.exec('BEGIN')
+  try {
+    db.prepare("UPDATE character_knowledge SET event_id = '' WHERE event_id = ?").run(id)
+    const r = db.prepare('DELETE FROM events WHERE id = ?').run(id)
+    db.exec('COMMIT')
+    return Number(r.changes) > 0
+  } catch (err) {
+    db.exec('ROLLBACK')
+    throw err
+  } finally {
+    db.exec('PRAGMA foreign_keys = ON')
+  }
+}
+
 /** 正文指纹（archive_marks 用）：只为判断「正文变没变」（改稿后事件时间线重抽），不做安全用途 */
 export function contentHash(text: string): string {
   let h1 = 0x811c9dc5
