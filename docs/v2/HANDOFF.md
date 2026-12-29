@@ -98,7 +98,7 @@
   + biome；按依赖顺序提交（库层 → 调用层），强耦合的重构（如 jobs.ts+store.ts+loop.ts）合成一个提交。
 - 分支现状（2026-12-29 重整后核对）：`git worktree list` = 本目录（持 `main`）+ `E:\MyProject\novel_maker`（持 `archive/v1-electron`，v1 归档 checkout）；
   本地与远端均只剩 `main` 与 `archive/v1-electron`（+ tag `v1-final`），`feat/v2-rebuild` 已删
-  （历史开发线 `robust` / `readonly-mode` / `recap-fix` / `event-tool` 等此前均已合并删除；`recap-fix` / `event-tool` 等空壳目录已于 2026-12-29 清掉）。
+  （历史开发线 `robust` / `readonly-mode` / `recap-fix` / `event-tool` 等此前均已合并删除；空壳目录 2026-12-29 清掉一半，`chapter-guide` / `event-tool` / `recap-fix` 三个被进程占用暂残留，均为真空壳，无害）。
 - 上下文纪律：大文件分段读、读完即压缩；冒烟输出绝不直接进上下文。
 
 ## 开线坑（2026-11-25 实锤；2026-12-29 分支重整后已消解）
