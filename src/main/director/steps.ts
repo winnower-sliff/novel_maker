@@ -8,7 +8,7 @@ import { reviewStyle, styleProfileBlock } from './styleProfile.js'
 /**
  * 写作子步骤（供 jobs.ts 编排、agent 工具调用）：
  * 自检 / 改章计划 / 计划书 / 审读·审计·诊断。
- * 正文生成已改由写作子智能体负责（agent/writer.ts），这里不再拼写手提示。
+ * 正文生成由导演直写（agent/loop.ts + agent/draft.ts），这里不再拼写作提示。
  * 每步一到数次 LLM 调用；可取消的入口都收 AbortSignal（任务被取消/看门狗终止时立刻停手）。
  */
 

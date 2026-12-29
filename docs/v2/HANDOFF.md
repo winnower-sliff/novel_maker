@@ -1,6 +1,24 @@
 # 任务交接板
 
-## 当前状态：空闲（2026-12-29）
+## 当前状态：进行中——取消写手，导演分段直写（2026-12-29，开发线 `no-writer`，分支 `feat/no-writer`，基于 main 4ae6d2f）
+
+- 需求（用户原话「我觉得可以彻底取消写手…本来我一直和智能体对话&让他改文章也会导致上下文膨胀，现在是他自己维护的吧」；已确认按此实施）：**删除写作子智能体（`agent/writer.ts` 整文件），写章/整章重写由导演在主循环里分段直写**。上下文膨胀由 `compactIfNeeded` 自兜底。
+- 设计（DECISIONS §21 落账）：
+  1. 删 `agent/writer.ts`（提示/交稿主持/回执全套）；章题纯函数（`cleanChapterTitle` / `isPlaceholderTitle` / `explicitChapterTitle` 等）从 writer.ts 搬到独立文件（如 `agent/chapterTitle.ts`）或并入 loop.ts / chapterGuide.ts，全仓 import 改指向。
+  2. `loop.ts` chapter 模式：`write_chapter_draft {brief,title?,targetWords?}` 拦截工具改为「开始写章」——落派写手卡（沿用现有卡片形态与 `meta.brief`）、把 brief/targetWords/title 存进 lastDraft 状态、进导演直写态；导演的工具集（chapter 模式）加 `submit_draft` / `revise_draft`（从 writer.ts 的写手工具搬为主循环工具，行为照旧：分段累计、`job:progress`、done 时 lint、major 退回最多 2 次、退回后改完自动复检）；导演 finish 前没交 done 就 finish 的兜底照旧（≥200 字整章收下）。
+  3. `commit_chapter` 加可选 `summary`（30–2000 字，同 revise_chapter 的 summary 语义）交纪要（替换写手回执）；拟题要求（原写手首条消息）并入 chapter 模式的导演系统提示 / write_chapter_draft 的回执 data。
+  4. `revise_chapter` 的 `brief` 路径：同样进导演直写态（看原章改、不查字数），完成后走 `replaceChapterContent`。
+  5. 手机端：`labels.ts` 已有 submit_draft/revise_draft 标签 → 复用，**不出 APK**；进度条 / StreamRow「写手已写 N 字」文案改为「已写 N 字」（或保留）——无手机端代码改动则文案不动。
+- 计划：
+  - [ ] ① 章题纯函数搬家 + 删 writer.ts（全仓 grep 引用：loop.ts / tools.ts / 冒烟）
+  - [ ] ② loop.ts chapter 模式改造（write_chapter_draft 进直写态 + submit_draft/revise_draft 成主循环工具 + commit_chapter summary + 拟题并入提示）
+  - [ ] ③ revise_chapter brief 路径直写
+  - [ ] ④ 冒烟重写：smoke-writer-subagent.mjs → 导演直写链路（改名为 smoke-direct-write.mjs；桩只留 main 队列 + 身份行旁路）；smoke-robustness 写手自动复检/三次改稿用例改；smoke-chapter-guide「写手首条 user 含指引」断言改
+  - [ ] ⑤ AGENTS.md（写作子智能体段删、写章链路重写、冒烟清单、踩坑）+ DECISIONS §21
+  - [ ] ⑥ `npm run verify` 全绿 → commit+push → 主 checkout merge --no-ff → push → 删分支 → worktree_remove → deploy（绝不 force，无 APK）→ HANDOFF 清回空闲
+- 下一步：① 起。
+
+## 上一状态（空闲，2026-12-29）
 
 - **分支重整完成**（用户明确授权 force push main）：`main` 已升为 v2 主线（`f6bb1e1`，原 feat/v2-rebuild 整线）；v1 终态归档为分支 `archive/v1-electron` + tag `v1-final`（checkout 在 `E:\MyProject\novel_maker`，顺带提交了那边遗留的 gitignore 补丁）；分支 `feat/v2-rebuild` 本地与远端已删；生产 worktree（本目录）改持 `main`；`docs/v2/REQUIREMENTS.md` 从 v1 checkout 的未跟踪区收编进 `docs/v2/`。生产服务全程未动（切换前后内容零差异）。注意：仓库里另有一个历史 tag `archive/v1` 指向分叉点 `0a83ded`，与分支 `archive/v1-electron` 不是一回事。
 

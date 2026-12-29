@@ -297,7 +297,7 @@ function escapeRawControls(raw: string): { text: string; changed: boolean } {
 /**
  * 字符串内层没转义的双引号降级为中文引号（成对交替）。
  * 判定：引号后面第一个非空白字符是 , : } ] 或已经到头 → 这是收尾引号；否则是内层引号。
- * 线上实锤：写手 / 导演把正文里的对白引号写成 ASCII 双引号又没转义，整段参数作废。
+ * 线上实锤：导演把正文里的对白引号写成 ASCII 双引号又没转义，整段参数作废。
  */
 function demoteInnerQuotes(raw: string): { text: string; changed: boolean } {
   let out = ''

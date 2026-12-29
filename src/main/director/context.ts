@@ -16,7 +16,7 @@ import {
 import { knowledgeText } from './archive.js'
 
 /**
- * 写作简报（导演与写手共用的同一份上下文，M3）：
+ * 写作简报（导演与写作链路共用的同一份上下文，M3）：
  * 钉选设定 → 前情梗概 → 人物 → 伏笔 → 本章出场人物人设 → 相关设定卡 → 相关前情 → 近章细记 → 本章计划。
  * 稳定内容在前、每章都变的在后（DeepSeek 前缀缓存按前缀整体命中）。
  * 预算（字符）：引用≤35%、历史≤25%、检索≤15%，超限从低优先级截断。
@@ -62,7 +62,7 @@ function cardText(card: Card): string {
   return parts.join('\n')
 }
 
-/** 人物现状一行：有别称的带出来（正文里叫他「船娘」时，写手才知道这里列的柳三娘就是那个人） */
+/** 人物现状一行：有别称的带出来（正文里叫他「船娘」时，导演才知道这里列的柳三娘就是那个人） */
 function characterText(c: Character): string {
   const st = Object.entries(c.state)
     .filter(([, v]) => v)
@@ -160,8 +160,8 @@ function pickCards(lineId: string, text: string): Card[] {
 }
 
 /**
- * 写作简报：导演（get_write_context / 系统提示）与写手（正文、改稿、审读、诊断）共用。
- * 不带 focus = 通用简报；写手动笔前传本章大纲等文本，会多带出场人物人设与相关设定卡。
+ * 写作简报：导演（get_write_context / 系统提示）与审读、诊断等链路共用。
+ * 不带 focus = 通用简报；带 focus（本章大纲等文本）会多带出场人物人设与相关设定卡。
  */
 export function buildStoryBrief(_book: Book, lineId: string, focus: BriefFocus = {}): string {
   const sections: string[] = []

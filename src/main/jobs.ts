@@ -270,8 +270,8 @@ function thinkSaver(jobId: string): Saver {
 }
 
 /**
- * 生成进度（写手已写字数）：实时推给前端，并落进任务 payload——断线重连、重开应用后前端以服务端为准补回。
- * p=null 是写手收工：清掉 payload 里的进度。每次都喂狗（交稿 / 回改就是真实进展）。
+ * 生成进度（直写已累计字数）：实时推给前端，并落进任务 payload——断线重连、重开应用后前端以服务端为准补回。
+ * p=null 是直写收工：清掉 payload 里的进度。每次都喂狗（交稿 / 回改就是真实进展）。
  * 不走 persist 的 3 秒节流：进度是离散事件，隔得近的末次会被节流吞掉，落盘的就是旧值。
  */
 function progressRelay(jobId: string): NonNullable<LoopOpts['onProgress']> {
@@ -376,7 +376,7 @@ export function approvePlan(jobId: string, feedback?: string): Job {
 
 // ── 公开 API（handlers 调用；全部入队即返回） ────────────────────────────────
 
-/** 写章任务文本里带多少字的下一章要求（全文另作为「本章指引」给写手） */
+/** 写章任务文本里带多少字的下一章要求（全文另作为「本章指引」随 write_chapter_draft 注入） */
 const GUIDE_TASK_CLIP = 2000
 
 export function startWrite(bookId: string, hint?: string): Job {
@@ -406,7 +406,7 @@ async function runAgentChapterJob(
 ): Promise<Job | null> {
   const book = getBook(job.bookId)
   if (!book) throw new Error('书不存在')
-  // 重试沿用同一个任务：开跑先清掉上一轮写手的进度，免得进度条一上来就报旧字数
+  // 重试沿用同一个任务：开跑先清掉上一轮直写的进度，免得进度条一上来就报旧字数
   updateJob(job.id, {
     state: 'running',
     step: 'agent',
@@ -415,7 +415,7 @@ async function runAgentChapterJob(
     payload: { progress: undefined }
   })
   const chapterNo = effectiveChapters(job.lineId).length + 1
-  // 作者提前登记的下一章要求：进任务文本，也作为「本章指引」带给写手；入书时种进这一章的章节指引
+  // 作者提前登记的下一章要求：进任务文本，也作为「本章指引」随 write_chapter_draft 注入；入书时种进这一章的章节指引
   const guide = (getLine(job.lineId)?.nextGuide ?? '').trim()
   const guideNote = guide
     ? `作者提前登记的要求：${clipGuide(guide, GUIDE_TASK_CLIP)}写这一章必须照办。`
@@ -479,6 +479,8 @@ async function runAgentChapterJob(
     })
   } finally {
     revisions.flush()
+    // 直写中断（取消 / 失败 / 到轮数没入书）：进度条别挂在旧字数上
+    updateJob(job.id, { payload: { progress: undefined } })
   }
 }
 
@@ -752,7 +754,7 @@ async function runChatJob(job: Job, signal: AbortSignal): Promise<Job | null> {
       // chat 白话链路开思考（思考折叠区 UI）；写章/改章链路保持默认 disabled
       thinking: 'enabled',
       say: agentSay(job.id, job.bookId),
-      // 聊天里也能派写手整章重写（revise_chapter 的 brief）：同样报字数进度
+      // 聊天里也能整章重写（revise_chapter 的 brief，导演直写）：同样报字数进度
       onProgress: progressRelay(job.id),
       onTurn: () => {
         updateJob(job.id, { watchdogAt: Date.now() })
@@ -819,6 +821,8 @@ async function runChatJob(job: Job, signal: AbortSignal): Promise<Job | null> {
     })
   } finally {
     revisions.flush()
+    // 聊天里的整章重写被打断（取消 / 失败）：进度条别挂在旧字数上
+    updateJob(job.id, { payload: { progress: undefined } })
   }
 }
 
