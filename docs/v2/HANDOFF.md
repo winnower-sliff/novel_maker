@@ -1,22 +1,9 @@
 # 任务交接板
 
-## 当前状态：开发完成待收线——取消写手，导演分段直写（2026-12-29，开发线 `no-writer`，分支 `feat/no-writer`，基于 main 4ae6d2f）
+## 当前状态：空闲（2026-12-29 晚）
 
-- 需求（用户原话「我觉得可以彻底取消写手…本来我一直和智能体对话&让他改文章也会导致上下文膨胀，现在是他自己维护的吧」；已确认按此实施）：**删除写作子智能体（`agent/writer.ts` 整文件），写章/整章重写由导演在主循环里分段直写**。上下文膨胀由 `compactIfNeeded` 自兜底。设计落账 **DECISIONS §21**（U1–U7）。
-- 计划：
-  - [x] ① 章题纯函数搬家（`agent/chapterTitle.ts`：cleanChapterTitle / isPlaceholderTitle / explicitChapterTitle / briefProblem / briefTooLong / BRIEF_MIN/MAX / TITLE_MIN/MAX；**`writerTitle` 随写手回执一起删，没有替代者**）+ 删 writer.ts（全仓 import 只有 loop.ts 一处）+ `agent/draft.ts` 新建（自检闸：submit/revise/absorb/passResult/finalReport；纯文本兜底下限 `PLAIN_TEXT_MIN=200` 也在这）
-  - [x] ② loop.ts chapter 模式改造：`write_chapter_draft` 改「开写」（校验 brief、直写态、开写卡照旧、范文起点 `genStyleRefs` 与本章指引随回执注入、进度 0 起）；`submit_draft` / `revise_draft` 成为 chapter 模式常驻拦截工具（defs 在 draft.ts）；**`commit_chapter` 加可选 `summary`（30–2000，越界整次拒绝）与 `title`（真章题 > 开写章题 > 未命名，占位话不覆盖）**；拟题纪律并入 chapter 系统提示；导演系统提示附文风画像（`agentSystem` 已导出供冒烟）；纯文本 ≥200 字兜底保留（不进聊天流、推它继续）
-  - [x] ③ revise_chapter {brief} 直写：进 rewrite 态（记录 chapterId / instructionBrief / summaryGiven / renameSuffix），自检放行 → `finishRewrite` 自动 `replaceChapterContent` + 同一套后台刷新；**free（chat）模式的取舍：`revise_chapter` 执行时把 `submit_draft` / `revise_draft` 两个 ToolDef 临时补进 `activeTools`（callRaw 每轮用它）并加进 `allowedTools`，任务结束不收走——此后再调会被「没有进行中的直写」拒，最小侵入、不为重写单开通道**
-  - [x] ④ 冒烟：`smoke-writer-subagent.mjs` 删除 → 新 `smoke-direct-write.mjs`（服务 3975 / 桩 3976，59 断言）；`smoke-robustness` 直写复检两用例 + **别称预设应答按第 3 章正文识别**（直写更快，改稿去抖的重抽会与写章交错，预设应答差点被吃）；`smoke-chapter-guide` 指引注入断言改为开写 / 重写回执；`smoke-inject` ③ 改直写轮间送达（holdLane 支持按主道请求序号 skip）；`smoke-m3-stub` 写手队列并入主链（WRITE_CHAIN）；m6 / director-cache / event-tool / readonly / memory / memory-consolidate 对齐（buildWriterPrompt 断言 → buildStoryBrief / agentSystem）
-  - [x] ⑤ AGENTS.md（目录行、写章链路、子智能体只剩调查员、导演直写节、写作简报、冒烟清单与桩道、踩坑 16/24/26/28）+ DECISIONS §21
-  - [x] ⑥ `npm run verify` **31 套全绿**（日志 `C:\Users\14270\AppData\Local\Temp\opencode\verify-no-writer.log`，末行 exit=0；套数不变：删 1 增 1）
-- 提交链：`ab7e6b9` feat(agent) 主进程改造 → `efc636d` test(smoke) 冒烟对齐 → 本次 docs。
-- 主会话收线步骤：merge --no-ff 回 main → push → 删分支 / worktree → `npm run deploy`（只改主进程 + labels.ts 一行，**不出 APK**）。
-- 遗留与观察：
-  - **手机端**：`labels.ts` 只把 `write_chapter_draft` 改名「开写」（键名不动）；线上 APK 在下次出包前仍显示「派写手」，StreamRow「写手已写 N 字」文案本轮**刻意不动**（改了就要出 APK）。
-  - **writer 模型槽保留**（providers.ts 四槽不动）：设置页仍可配 writer 槽，现在没有任何链路使用它——不动是零风险，收线后如要清理再单开需求。
-  - 线上观察（真实模型第一次直写）：导演是否会自发分段交稿而不是纯文本倾倒；退回后是否照 `revise_draft` 指引就地改；是否记得交 `commit_chapter` 的 summary（没交会拿「没交纪要」提醒，但纪要要靠它才进前情梗概）。
-- 下一步：主会话收线（merge / push / deploy / HANDOFF 清回空闲）。
+- 「取消写手，导演分段直写」**已收线**（合并 `4d52f55`，开发线 `no-writer` / 分支 `feat/no-writer` 均已删；DECISIONS §21；**无 APK**——手机端只改 `labels.ts` 一行「派写手→开写」，随下次出包生效，StreamRow 文案刻意未动）：删写作子智能体（`agent/writer.ts` 909 行），写章 / 整章重写由导演 `submit_draft` 分段直写（自检闸 / 退回 / 复检语义照旧，交稿主持在 `agent/draft.ts`），`commit_chapter` 加 `summary` 交纪要、`title`（真章题 > 开写章题 > 未命名），章题纯函数移 `agent/chapterTitle.ts`；free 模式 `revise_chapter {brief}` 整章重写时直写工具临时进清单。生产 `/api/health` 自报 4.16.0 / `4d52f55` / 指纹 `02d6aad3a2b332a8`（PID 40820）。线上观察（真实模型第一次直写）：导演是否自发分段交稿 / 退回后照 `revise_draft` 指引改 / 记得交 `commit_chapter` 的 summary；真机验收「写一章看导演直写质量与进度条」。
+- 「候选清单」与「等作者决定」均未排期，做之前先逐项重新核实证据。生产数值见「主 checkout 关键事实」。现等用户新需求。
 
 ## 上一状态（空闲，2026-12-29）
 
@@ -55,7 +42,7 @@
 
 ## 上一状态（空闲，2026-12-02 午）
 
-- 主分支提交链（first-parent，新→旧）：`d960546`（人设卡工具改进 合并）← `ef4caf4`（release v4.16.0）← `69100e0`（事件清单与改事件工具 合并）← `7a05b2c`（清回空闲）← `1e728a2`（release v4.15.0）← `72c6a69`（章节指引 + 裁纪要校对 合并）← `d24a623`（清回空闲）← `b2a0286`（release v4.14.0）← `9a0ed9e`（派生缓存由导演自改 合并）← `6065a48`（清回空闲）← `f02f416`（release v4.13.0）← `8901d58`（运行中插话 + 移除暂停 + 只读零追问 + 四项顺带修复 合并）← `99621c4`（清回空闲）← `f1d64f0`（release v4.12.0）← `cb122ab`（阅读页滚动条+上/下一章 合并）← `414b42f`（删建议钮+章末改章条 合并）← `a715650`（改章题并入 revise_chapter、去掉改稿留底 合并）← `fbb45eb`（release v4.11.0）← `61f2752` ← `4fc8ba6`（只读模式 + 暂停合并）← `80fa177` ← `c95f5e6` ←
+- 主分支提交链（first-parent，新→旧）：`4d52f55`（取消写手、导演分段直写 合并）← `4ae6d2f`（AGENTS.md 去历史叙事）← `8e24b53`（分支重整落账）← `59b0c88`（分支重整：main 升 v2 主线）← `f6bb1e1`（收录 REQUIREMENTS.md）← `cb359e8`（清回空闲）← `d960546`（人设卡工具改进 合并）← `ef4caf4`（release v4.16.0）←
   `8e124fb`（撤销点名闸）← `31b2f83` ← `26a4ba6`（健壮性修复上线后清回空闲）← `6a2e3f3`（健壮性修复合并）← `72df7ac`（开线文档）← `1fa7576`（阶段三上线后清回空闲）←
   `d2e7f9c`（部署冒烟端口窗口防护）← `4e1ccd9`（阶段三收尾补丁合并）← `009caad` ← `c462aaa`（阶段三合并）← `c979d6a` ← `cf94885` ←
   `189708b`（阶段二补强三轮修正合并）← `5ed5102`（二轮修正合并）← `f6cdd02`（阶段二补强合并）← `ca09885` ← `5700572` ←
@@ -96,10 +83,10 @@
   是当前源码的构建 → 出包 → **全部成功才**提交 `chore(release): vX` + 打 tag（失败回滚版本号）。
 - 冒烟回归全集：`npm test`（=build+`scripts/smoke-all.mjs`，31 套串行）；`npm run verify`
   = typecheck+lint+test，即完整门禁。输出很长——后台跑+重定向到文件+只看尾部。
-- 2026-12-28 晚（人设卡工具改进后）基线：最近提交 `d960546`（人设卡工具改进合并，其前 `ef4caf4` release v4.16.0、`69100e0` 事件清单与改事件工具合并、`7a05b2c` 清回空闲、`1e728a2` release v4.15.0、`72c6a69` 章节指引 + 裁纪要校对合并、`d24a623` 派生缓存清回空闲、`b2a0286` release v4.14.0、`9a0ed9e` 派生缓存由导演自改、`8901d58` 运行中插话 + 移除暂停 + 只读零追问 + 四项顺带修复、`cb122ab` 阅读页滚动条+上/下一章、`414b42f` 删建议钮+章末改章条、`a715650` 改章题并入 revise_chapter + 去掉改稿留底、`8e124fb` 撤销点名闸），
-  与 origin 同步；生产 `/api/health` 自报 version 4.16.0 / `build.commit=d960546` / `build.sourceHash=ba5dede8a5f17285`（PID 32052，会变不写死）——指纹与 `node scripts/build-info.mjs --print` 一致（生产不落后）；
-  手机端更新源 APK **v4.16.0-202612281711**（versionCode 29974151，4325120 字节，约 4.1 MB；手机端这轮只多两个中文标签——时间轴上 `list_events` / `update_event` 卡显示「事件清单」「改事件」，事件工具的主进程改动随电脑端部署生效；v4.15.0 含 `update_chapter_guide` 中文名「章节指引」；v4.14.0 含 `patch_recap` 中文名「改前情梗概」；v4.13.0 含运行中插话提示（「（会插进当前任务）」占位 + 插话气泡下状态行）与暂停入口移除；v4.12.0 含阅读页滚动条 + 上/下一章快捷键、只读钮 + 暂停 / 继续、写作页入书卡去快捷入口、删入书卡建议钮、删阅读页章末改章条；
-  v4.10.0 含移除 GLM + 长期记忆阶段一 + 写作链路简化；v4.8.0 含首页重设计 + 底部导航 + 范文功能重做）。冒烟回归全集现为 **31 套**（本轮新增 `smoke-character-tool`；上一轮新增 `smoke-event-tool`）。
+- 2026-12-29 晚（取消写手后）基线：最近提交 `4d52f55`（取消写手、导演分段直写合并，其前 `4ae6d2f` AGENTS.md 去历史叙事、`8e24b53`/`59b0c88` 分支重整、`f6bb1e1` 收录 REQUIREMENTS.md、`cb359e8` 清回空闲、`d960546` 人设卡工具改进、`ef4caf4` release v4.16.0），
+  与 origin 同步；生产 `/api/health` 自报 version 4.16.0 / `build.commit=4d52f55` / `build.sourceHash=02d6aad3a2b332a8`（PID 40820，会变不写死）——指纹与 `node scripts/build-info.mjs --print` 一致（生产不落后）；
+  手机端更新源 APK **v4.16.0-202612281711**（versionCode 29974151，4325120 字节，约 4.1 MB；取消写手这轮**无 APK**——手机端只改 `labels.ts` 一行「派写手→开写」，随下次出包生效，StreamRow 文案刻意未动；v4.16.0 含 `list_events` / `update_event` 中文名「事件清单」「改事件」；v4.15.0 含 `update_chapter_guide` 中文名「章节指引」；v4.14.0 含 `patch_recap` 中文名「改前情梗概」；v4.13.0 含运行中插话提示（「（会插进当前任务）」占位 + 插话气泡下状态行）与暂停入口移除；v4.12.0 含阅读页滚动条 + 上/下一章快捷键、只读钮 + 暂停 / 继续、写作页入书卡去快捷入口、删入书卡建议钮、删阅读页章末改章条；
+  v4.10.0 含移除 GLM + 长期记忆阶段一 + 写作链路简化；v4.8.0 含首页重设计 + 底部导航 + 范文功能重做）。冒烟回归全集现为 **31 套**（本轮删 `smoke-writer-subagent` 增 `smoke-direct-write`；上一轮新增 `smoke-character-tool`）。
   `SCHEMA_VERSION` 现为 **7**（迁移 6→7 加了 `chapters.guide` / `lines.next_guide`；v6 加的 `chapter_versions.title` / `summary` 仍是死列——2026-12-02 已去掉整套改稿留底、不再写入，表成死表、已有 17 行保留，清不清等作者对 12-01 被改 6 章的决定；阶段三 4→5 的升级前快照 `backup-pre-migrate-20261201-120808.db` 已确认存在）。
   两本书现为 **7 章 / 1 章**（第 7 章是作者 12-01 夜里自己写的）、各绑 2 本范文。
   用户若仍停在 4.7.0，需用浏览器打开 `http://100.100.62.8:3910/api/mobile/apk?vc=29974151` 安装（见「待用户真机验收」）。
@@ -307,6 +294,12 @@
 - **阶段二上线后（2026-11-29 / 11-30）**：作者真实书稿（现有 7 章）回填的事件质量与耗时（抽查里每章 6–7 秒）；真实书稿的别称召回与已知清单质量、补问触发频率；
   真实任务简报下相关前情摘句是否贴切；聊天里导演是否愿意调 `search_project`（抽查里一种问法下它直接读章、没检索）。
 - **v4.9.0 起**（板上无复核记录）：合并梗概的实际质量与长度（目标 1500 字）；证据校验的真实退回率；聊天先查再答是否变慢；线上 chat 任务有无 failed（`reasoning_content` 回传）。
+
+## 事件记录（2026-12-29）
+
+1. **取消写手这轮部署**：`npm run deploy` 成功（旧 PID 36056→32052 是人设卡轮；本轮 32052 → 新 PID 40820，指纹 `02d6aad3a2b332a8`；主进程-only，无 APK）——merge `4d52f55`（开发线 `ab7e6b9` 主进程改造 / `efc636d` 冒烟对齐 / `7b02f3e` docs）；`npm run verify` 31 套全绿（删 `smoke-writer-subagent` 增 `smoke-direct-write` 59 断言）；
+   开发线 worktree `…/worktree/754ca1/no-writer` 删除时被占用只剩空壳（git 记录已清，无害）。
+2. **分支重整**（同日更早）：main 升为 v2 主线、v1 归档 `archive/v1-electron` + tag `v1-final`、`feat/v2-rebuild` 删除、REQUIREMENTS.md 收编——见「上一状态（空闲，2026-12-29）」。
 
 ## 事件记录（2026-12-28）
 
