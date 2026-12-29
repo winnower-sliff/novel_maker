@@ -1,6 +1,24 @@
 # 任务交接板
 
-## 当前状态：空闲（2026-12-29）
+## 当前状态：开发完成待收线——取消写手，导演分段直写（2026-12-29，开发线 `no-writer`，分支 `feat/no-writer`，基于 main 4ae6d2f）
+
+- 需求（用户原话「我觉得可以彻底取消写手…本来我一直和智能体对话&让他改文章也会导致上下文膨胀，现在是他自己维护的吧」；已确认按此实施）：**删除写作子智能体（`agent/writer.ts` 整文件），写章/整章重写由导演在主循环里分段直写**。上下文膨胀由 `compactIfNeeded` 自兜底。设计落账 **DECISIONS §21**（U1–U7）。
+- 计划：
+  - [x] ① 章题纯函数搬家（`agent/chapterTitle.ts`：cleanChapterTitle / isPlaceholderTitle / explicitChapterTitle / briefProblem / briefTooLong / BRIEF_MIN/MAX / TITLE_MIN/MAX；**`writerTitle` 随写手回执一起删，没有替代者**）+ 删 writer.ts（全仓 import 只有 loop.ts 一处）+ `agent/draft.ts` 新建（自检闸：submit/revise/absorb/passResult/finalReport；纯文本兜底下限 `PLAIN_TEXT_MIN=200` 也在这）
+  - [x] ② loop.ts chapter 模式改造：`write_chapter_draft` 改「开写」（校验 brief、直写态、开写卡照旧、范文起点 `genStyleRefs` 与本章指引随回执注入、进度 0 起）；`submit_draft` / `revise_draft` 成为 chapter 模式常驻拦截工具（defs 在 draft.ts）；**`commit_chapter` 加可选 `summary`（30–2000，越界整次拒绝）与 `title`（真章题 > 开写章题 > 未命名，占位话不覆盖）**；拟题纪律并入 chapter 系统提示；导演系统提示附文风画像（`agentSystem` 已导出供冒烟）；纯文本 ≥200 字兜底保留（不进聊天流、推它继续）
+  - [x] ③ revise_chapter {brief} 直写：进 rewrite 态（记录 chapterId / instructionBrief / summaryGiven / renameSuffix），自检放行 → `finishRewrite` 自动 `replaceChapterContent` + 同一套后台刷新；**free（chat）模式的取舍：`revise_chapter` 执行时把 `submit_draft` / `revise_draft` 两个 ToolDef 临时补进 `activeTools`（callRaw 每轮用它）并加进 `allowedTools`，任务结束不收走——此后再调会被「没有进行中的直写」拒，最小侵入、不为重写单开通道**
+  - [x] ④ 冒烟：`smoke-writer-subagent.mjs` 删除 → 新 `smoke-direct-write.mjs`（服务 3975 / 桩 3976，59 断言）；`smoke-robustness` 直写复检两用例 + **别称预设应答按第 3 章正文识别**（直写更快，改稿去抖的重抽会与写章交错，预设应答差点被吃）；`smoke-chapter-guide` 指引注入断言改为开写 / 重写回执；`smoke-inject` ③ 改直写轮间送达（holdLane 支持按主道请求序号 skip）；`smoke-m3-stub` 写手队列并入主链（WRITE_CHAIN）；m6 / director-cache / event-tool / readonly / memory / memory-consolidate 对齐（buildWriterPrompt 断言 → buildStoryBrief / agentSystem）
+  - [x] ⑤ AGENTS.md（目录行、写章链路、子智能体只剩调查员、导演直写节、写作简报、冒烟清单与桩道、踩坑 16/24/26/28）+ DECISIONS §21
+  - [x] ⑥ `npm run verify` **31 套全绿**（日志 `C:\Users\14270\AppData\Local\Temp\opencode\verify-no-writer.log`，末行 exit=0；套数不变：删 1 增 1）
+- 提交链：`ab7e6b9` feat(agent) 主进程改造 → `efc636d` test(smoke) 冒烟对齐 → 本次 docs。
+- 主会话收线步骤：merge --no-ff 回 main → push → 删分支 / worktree → `npm run deploy`（只改主进程 + labels.ts 一行，**不出 APK**）。
+- 遗留与观察：
+  - **手机端**：`labels.ts` 只把 `write_chapter_draft` 改名「开写」（键名不动）；线上 APK 在下次出包前仍显示「派写手」，StreamRow「写手已写 N 字」文案本轮**刻意不动**（改了就要出 APK）。
+  - **writer 模型槽保留**（providers.ts 四槽不动）：设置页仍可配 writer 槽，现在没有任何链路使用它——不动是零风险，收线后如要清理再单开需求。
+  - 线上观察（真实模型第一次直写）：导演是否会自发分段交稿而不是纯文本倾倒；退回后是否照 `revise_draft` 指引就地改；是否记得交 `commit_chapter` 的 summary（没交会拿「没交纪要」提醒，但纪要要靠它才进前情梗概）。
+- 下一步：主会话收线（merge / push / deploy / HANDOFF 清回空闲）。
+
+## 上一状态（空闲，2026-12-29）
 
 - **分支重整完成**（用户明确授权 force push main）：`main` 已升为 v2 主线（`f6bb1e1`，原 feat/v2-rebuild 整线）；v1 终态归档为分支 `archive/v1-electron` + tag `v1-final`（checkout 在 `E:\MyProject\novel_maker`，顺带提交了那边遗留的 gitignore 补丁）；分支 `feat/v2-rebuild` 本地与远端已删；生产 worktree（本目录）改持 `main`；`docs/v2/REQUIREMENTS.md` 从 v1 checkout 的未跟踪区收编进 `docs/v2/`。生产服务全程未动（切换前后内容零差异）。注意：仓库里另有一个历史 tag `archive/v1` 指向分叉点 `0a83ded`，与分支 `archive/v1-electron` 不是一回事。
 

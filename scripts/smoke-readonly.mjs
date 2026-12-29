@@ -5,7 +5,7 @@
  *      模型只看到拦截说明（踩坑 19：断言只查 tool_result），系统提示每轮带只读一节
  *   ② 写作模式不受影响（模式随消息走；在跑任务收到另一模式插话的情形由 smoke-inject 覆盖）
  * 须先 npm run build（打的是 dist）。
- * 桩的队列按剧本排（main / writer / research 三条道，后台记忆调用走旁路）。
+ * 桩的队列按剧本排（main / research 两条道，后台记忆调用走旁路）。
  */
 import { spawn } from 'node:child_process'
 import { mkdtempSync, writeFileSync } from 'node:fs'
@@ -30,8 +30,7 @@ writeFileSync(
   })
 )
 
-/** 身份行定义在 src/main/agent/writer.ts、src/main/agent/loop.ts、src/main/director/*.ts，改了要同步这里 */
-const WRITER_MARK = '你是写作子智能体'
+/** 身份行定义在 src/main/agent/loop.ts、src/main/director/*.ts，改了要同步这里 */
 const RESEARCH_MARK = '你是只读调查员'
 const SIDE = [
   [
@@ -61,15 +60,14 @@ const SIDE = [
 
 // ── 桩：按 system 身份行路由到三条道，旁路应答后台记忆调用 ──────────────────
 
-const queues = { main: [], writer: [], research: [] }
+const queues = { main: [], research: [] }
 const seen = []
 
 const call = (name, args) => ({ toolCalls: [{ name, arguments: args ?? {} }] })
 const text = (t) => ({ text: t })
 const push = (lane, ...items) => queues[lane].push(...items)
 
-const laneOf = (system) =>
-  system.includes(WRITER_MARK) ? 'writer' : system.includes(RESEARCH_MARK) ? 'research' : 'main'
+const laneOf = (system) => (system.includes(RESEARCH_MARK) ? 'research' : 'main')
 
 function respond(res, item) {
   // 客户端（取消任务后的 fetch）可能早断了：对断掉的连接写数据没有意义，也不该抛
@@ -177,7 +175,7 @@ const cardTitles = async (lineId) => (await invoke('card:list', lineId)).map((c)
 /** 某次请求喂给模型的 tool_result（= 工具的 data：模型只看得到它） */
 const toolResults = (req) =>
   (req.messages ?? []).filter((m) => m.role === 'tool').map((m) => String(m.content))
-/** 后台记忆调用的身份行不在 main / writer / research 三条道的剧本里，断言导演的请求时要排除 */
+/** 后台记忆调用的身份行不在 main / research 两条道的剧本里，断言导演的请求时要排除 */
 const isSide = (req) => SIDE.some(([mark]) => req.system.includes(mark))
 /** 请求对应的任务原文：对话里最后一条字符串 user 消息（之前的历史消息也是字符串，不能取第一条） */
 const taskOf = (req) => {

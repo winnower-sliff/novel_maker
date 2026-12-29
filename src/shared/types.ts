@@ -548,7 +548,7 @@ export interface JobPayload {
   /** draft/selfcheck 产物 */
   draftText?: string
   draftWordCount?: number
-  /** 写手进行中的进度（已写字数）；写手收工即清除。断线 / 重开后前端以它补回进度条 */
+  /** 直写进行中的进度（已累计字数）；入书 / 替换 / 收工即清除。断线 / 重开后前端以它补回进度条 */
   progress?: { phase: 'draft' | 'revise'; chars: number }
   /** 改章生效方式（局部修改 N 处 / 整章重写） */
   reviseMode?: string
@@ -571,27 +571,6 @@ export interface JobPayload {
   answer?: string
   /** review/audit/diagnose 产物（结构化报告） */
   report?: AgentReport
-}
-
-// ── 写手回执（纯数据） ─────
-
-/** 回执里的一条线索（人物状态 / 伏笔 / 设定），evidence 是核对过的草稿原句 */
-export type ReceiptItem = Record<string, unknown>
-export type ReceiptList = 'characters' | 'foreshadows' | 'settings'
-
-/** 回执：写手交稿时给主智能体的结构化小结 */
-export interface WriterReceipt {
-  /** 本章纪要（100-200 字；写手没给则为空串） */
-  summary: string
-  /** 写手拟的章题（清洗后合格才有；没给或不合格为空串） */
-  title: string
-  characters: ReceiptItem[]
-  foreshadows: ReceiptItem[]
-  settings: ReceiptItem[]
-  /** 原句对不上草稿而被丢弃的线索（标出来，免得主智能体照抄） */
-  rejected: Array<{ list: ReceiptList; name: string; reason: string }>
-  /** 写手没交回执 / 没走交稿工具时的说明；正常交稿为空串 */
-  note: string
 }
 
 /** 子代理审读报告（review 七维 / audit 漂移+空转+连续性 / diagnose 问答） */
@@ -629,7 +608,7 @@ export interface Job {
 
 /**
  * 这条任务在跑时作者再发的话能不能直接插给它（服务端 startChat 分流与手机端输入框提示共用一条规则）：
- * 只有导演循环在跑才插得到——chat 任务，或写章任务的导演段（写手在跑时插话在写手这次调用结束后送达导演）。
+ * 只有导演循环在跑才插得到——chat 任务，或写章任务的 agent 段（正文由导演分段直写，插话在导演轮间送达）。
  */
 export function isInjectableJob(job: Pick<Job, 'kind' | 'state' | 'step'>): boolean {
   if (job.state !== 'running') return false

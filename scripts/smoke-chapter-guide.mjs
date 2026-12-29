@@ -4,8 +4,8 @@
  *   ⓪ 静态：TOOL_LABEL 含 update_chapter_guide；入参都在 input_schema.properties 里；导演系统提示带章节指引纪律；纯函数（种子 / 追加）
  *   ① 工具：不传 chapterId 写槽（append / set / clear）；对已有章 set / append（重复段不重复追加）/ clear；set+append 同传被拒；超长被拒；只读模式被拦截
  *   ② 读：read_chapter 带【本章指引】（超长截 3000）；get_write_context 带「下一章已登记的要求」；chapter:get 带 guide
- *   ③ 入书：槽里有要求时写出的章 guide 含三段种子、槽被清空、meta 不再含 brief / direction；写手首条 user 含「## 本章指引」
- *   ④ 整章重写（revise_chapter {brief}）时写手请求含该章指引（排在修改要求之后、原章正文之前）
+ *   ③ 入书：槽里有要求时写出的章 guide 含三段种子、槽被清空、meta 不再含 brief / direction；开写回执含「## 本章指引」
+ *   ④ 整章重写（revise_chapter {brief}）时重写回执含该章指引（冲突时以修改要求为准）
  *   ⑤ planMode：genChapterPlan 的输入含槽内容；批准后入书的章 guide 的「作者交代」= 计划 + 作者补充
  *   ⑥ v6 旧库升到 v7 一行不少，升级前留快照；store 的 setChapterGuide / setNextGuide 落库
  * 须先 npm run build（打的是 dist）。
@@ -50,7 +50,7 @@ const DRAFT = [
 ].join('\n\n')
 /** 整章重写交回的正文：与原章不同，好确认真的替换了 */
 const DRAFT2 = `${DRAFT}\n\n船头劈开第一道涌浪的时候，林岸回头望了一眼：灯塔的光柱正缓缓扫过滩涂，像一把收不回去的刀。`
-const RECEIPT_SUMMARY = '林岸借灯塔的暗门甩掉盐帮追踪者，随老周从海蚀洞登船出港。'
+const RECEIPT_SUMMARY = '林岸借灯塔的暗门甩掉盐帮的追踪者，随老周从海蚀洞登船出港，灯塔重新亮起。'
 
 // ── 章节指引的素材：各带独特标记，好在种子 / 注入 / 读回里认出来 ──────────────
 
@@ -67,8 +67,7 @@ const PLAN_TEXT = '# 下一章计划\n- **走向**：林岸与老周在外海夜
 const PLAN_FEEDBACK = '藏的人要是盐帮的卧底'
 const REQ_PLAN = '【计划模式登记】这一章的主场在船上，不要上岸。'
 
-/** 身份行定义在 src/main/agent/writer.ts、src/main/agent/loop.ts、src/main/director/*.ts，改了要同步这里 */
-const WRITER_MARK = '你是写作子智能体'
+/** 身份行定义在 src/main/agent/loop.ts、src/main/director/*.ts，改了要同步这里 */
 const RESEARCH_MARK = '你是只读调查员'
 /** 计划书那一步用导演身份行（directorPersona），只能按 user 内容认（director/steps.ts） */
 const PLAN_MARK = '制定写作计划书'
@@ -88,7 +87,7 @@ const SIDE = [
 
 // ── 桩：按 system 身份行路由到三条道，旁路应答后台记忆调用 ──────────────────
 
-const queues = { main: [], writer: [], research: [] }
+const queues = { main: [], research: [] }
 const seen = []
 const planRequests = []
 
@@ -96,8 +95,7 @@ const call = (name, args) => ({ toolCalls: [{ name, arguments: args ?? {} }] })
 const text = (t) => ({ text: t })
 const push = (lane, ...items) => queues[lane].push(...items)
 
-const laneOf = (system) =>
-  system.includes(WRITER_MARK) ? 'writer' : system.includes(RESEARCH_MARK) ? 'research' : 'main'
+const laneOf = (system) => (system.includes(RESEARCH_MARK) ? 'research' : 'main')
 
 function respond(res, item) {
   // 客户端（取消任务后的 fetch）可能早断了：对断掉的连接写数据没有意义，也不该抛
@@ -214,9 +212,6 @@ const toolResults = (req) =>
 const toolOf = (req, name) =>
   (req.tools ?? []).find((t) => (t.function?.name ?? t.name) === name)?.function?.parameters
 const directorReqs = (from) => seen.slice(from).filter((s) => s.lane === 'main' && !s.side)
-const writerReqs = (from) => seen.slice(from).filter((s) => s.lane === 'writer')
-/** 某条道自 from 起的第一条请求：新章的写手首条 user = 任务简报 + 指引 */
-const firstOf = (reqs) => reqs[0] ?? { user: '', system: '', tools: [] }
 
 /** 跑一个聊天任务：main 队列排好工具调用，返回任务、它的工具卡与收尾那轮喂回模型的全部 tool_result */
 const chat = async (bookId, taskText, ...items) => {
@@ -257,15 +252,12 @@ async function startServer() {
   }
 }
 
-/** 写一章（导演只写简报，写手一次交稿）：经聊天委托（带倾向 → 作者交代）或 job:startWrite（计划模式） */
+/** 写一章（导演直写：开写 → 一次交稿自检过 → commit 交纪要）：经聊天委托或 job:startWrite（计划模式） */
 const WRITE_TOOLS = () => [
   call('write_chapter_draft', { brief: GOOD_BRIEF, title: '暗门' }),
-  call('commit_chapter', {}),
-  call('finish', { message: '写完了。' })
-]
-const WRITE_WRITER = () => [
   call('submit_draft', { text: DRAFT, done: true }),
-  call('finish', { summary: RECEIPT_SUMMARY })
+  call('commit_chapter', { summary: RECEIPT_SUMMARY }),
+  call('finish', { message: '写完了。' })
 ]
 const chapterOf = async (bookId, nth = 0) => {
   const detail = await invoke('book:get', bookId)
@@ -417,7 +409,6 @@ try {
     call('finish', { message: '这就开写。' })
   )
   push('main', ...WRITE_TOOLS())
-  push('writer', ...WRITE_WRITER())
   const trigger = await invoke('job:startChat', book.id, '写下一章')
   await waitDone(trigger.id, '开章对话')
   const writeJob = await waitJob(
@@ -442,12 +433,12 @@ try {
     `③ 章行的 meta 不再写 brief / direction（${JSON.stringify(chapter.meta)}）`
   )
   const writeDirector = directorReqs(fromWrite)
-  const firstWriter = firstOf(writerReqs(fromWrite))
+  /** 开写那轮回给模型的 tool_result（= 工具的 data）：本章指引随 write_chapter_draft 注入 */
+  const openData = (reqs) =>
+    reqs.flatMap((r) => toolResults(r)).find((t) => t.startsWith('已开写《暗门》')) ?? ''
   ok(
-    firstWriter.user.includes(
-      `## 任务简报（主智能体写的，按它写）\n${GOOD_BRIEF}\n\n## 本章指引（写作前定下的设计与要求，必须照办）\n${REQ_4}\n\n## 作者对本章的交代\n${DIRECTION}`
-    ),
-    '③ 写手的首条 user：任务简报 → 本章指引（必须照办）→ 作者交代'
+    openData(writeDirector).includes(`## 本章指引（写作前定下的设计与要求，必须照办）\n${REQ_4}`),
+    '③ 开写回执注入「本章指引（必须照办）」= 作者提前登记的要求'
   )
   ok(
     writeDirector.some(
@@ -536,27 +527,26 @@ try {
     '② chapter:get 带 guide（恢复成改定的那份）；槽已清空'
   )
 
-  // ── ④ 整章重写：写手请求带这一章的指引 ──────────────────────────────────
+  // ── ④ 整章重写：重写回执带这一章的指引 ──────────────────────────────────
   const fromRewrite = seen.length
   push(
     'main',
     call('revise_chapter', { chapterId, instruction: '收尾更冷', brief: REWRITE_BRIEF }),
-    call('finish', { message: '改好了。' })
-  )
-  push(
-    'writer',
     call('submit_draft', { text: DRAFT2, done: true }),
-    call('finish', { summary: '重写完成。' })
+    call('finish', { message: '改好了。' })
   )
   const rwJob = await invoke('job:startChat', book.id, '把这一章的收尾改冷一点')
   const rwDone = await waitDone(rwJob.id, '整章重写')
-  const rewriteWriter = firstOf(writerReqs(fromRewrite))
+  const rewriteData =
+    directorReqs(fromRewrite)
+      .flatMap((r) => toolResults(r))
+      .find((t) => t.startsWith('进入整章重写：')) ?? ''
   ok(
     rwDone.state === 'done' &&
-      rewriteWriter.user.includes(
-        `## 修改要求（主智能体写的）\n${REWRITE_BRIEF}\n\n## 本章指引（本章当初的设计；与上面的修改要求冲突时以修改要求为准）\n${GUIDE_NEW}\n\n## 原章正文`
+      rewriteData.includes(
+        `## 本章指引（本章当初的设计；与上面的修改要求冲突时以修改要求为准）\n${GUIDE_NEW}`
       ),
-    '④ 整章重写：写手请求 = 修改要求 → 本章指引（冲突时以修改要求为准）→ 原章正文'
+    '④ 整章重写：回执注入本章指引（冲突时以修改要求为准）'
   )
   after = await invoke('chapter:get', chapterId)
   ok(
@@ -628,7 +618,6 @@ try {
     '⑤ genChapterPlan 的输入含槽内容（「作者提前登记的要求」），计划书照常出、停在待批'
   )
   push('main', ...WRITE_TOOLS())
-  push('writer', ...WRITE_WRITER())
   const approved = await invoke('job:approvePlan', waiting.id, PLAN_FEEDBACK)
   await waitDone(approved.id, '按计划写')
   const { chapter: chapterB } = await chapterOf(bookB.id)
@@ -643,13 +632,19 @@ try {
     '⑤ 按计划写出的章：guide 的「作者交代」= 已批准的计划 + 作者补充，其余两段照种'
   )
   ok(detailB.lines.find((l) => l.id === lineB)?.nextGuide === '', '⑤ 计划模式入书后槽同样清空')
-  const planWriter = firstOf(writerReqs(fromPlan))
+  const planReqs = directorReqs(fromPlan)
   ok(
-    planWriter.system.includes('## 本章计划（作者已批准，按它写）') &&
-      planWriter.user.includes(
-        `## 本章指引（写作前定下的设计与要求，必须照办）\n${REQ_PLAN}\n\n## 交稿规则`
-      ),
-    '⑤ 计划模式：计划进写手的记忆简报，槽内容作为本章指引进 user'
+    planReqs.some((r) =>
+      r.user.includes(`作者给出的倾向：${PLAN_TEXT}；作者补充：${PLAN_FEEDBACK}`)
+    ) &&
+      planReqs
+        .flatMap((r) => toolResults(r))
+        .some(
+          (t) =>
+            t.startsWith('已开写《暗门》') &&
+            t.includes(`## 本章指引（写作前定下的设计与要求，必须照办）\n${REQ_PLAN}`)
+        ),
+    '⑤ 计划模式：已批准的计划随任务文本交给导演，槽内容作为本章指引进开写回执'
   )
 
   // ── ⑥ v6 旧库升到 v7（直调 dist 模块，另一个临时库）──────────────────────

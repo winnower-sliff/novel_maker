@@ -279,3 +279,17 @@
 | T5 | **读与注入**：`read_chapter` 在正文前带【本章指引】、`get_write_context` 带「下一章已登记的要求」；写手的新章提示加「本章指引（…必须照办）」、整章重写加「本章指引（…与修改要求冲突时以修改要求为准）」；写章任务文本与计划书输入都带「作者提前登记的要求」 | 补充 §15 N2 写作子智能体的输入 | 指引跟着章走：写这一章、改这一章时都在身边 |
 | T6 | **导演纪律**（系统提示工具纪律，三种模式共用）：作者对还没写的章提要求而这次不动笔 → 当场登记到槽；改稿前的新要求先 append 再动手、作者推翻旧设计就顺手改 / 清；改稿以 `read_chapter` 带回的指引为准（作者本次明确推翻的除外） | — | 自动化测不出导演遵不遵从，线上观察 |
 | T7 | **裁撤纪要校对**（`director/consolidate.ts` 整套，独立提交便于回滚）：删触发点（storyRecap 合并后 / `get_write_context` 后 / 入书后）、`summaryProofreadSettled`、consolidation 的「先等后台校对至多 45 秒」、`onSummaryCorrected` 登记、store 的 `unproofreadChapters` / `markSummaryProofread` / `applySummaryProofread`、`evidence.phraseInText`；`archive_marks.summary_hash` / `summary_prev` 两列**留在表里不再读写**（不加删列迁移）；storyRecap 的 `pendingCorrections` 机制**保留**（现承载导演交的纪要 `summaryFresh`） | 撤销 §14 M7「纪要对照原文复核」与 §19 Q1 的残余 | 理由：线上产出一直是破坏性的（整句被换成正文碎片「…安葬。推车。途中…」/ 整句删成「（删除）」，纪要改残，§19 只换词也没救回来）；导演已能自己交纪要（§19 Q2），校对只剩挑错字的小价值，却多一条后台循环 + 每章一次模型调用；纪要里的错词交给导演自己修（改稿交 `summary` / `patch_recap`）。巩固重建梗概不再等校对 |
+
+## 21. 取消写手子智能体，导演分段直写（2026-12-29）
+
+> 用户原话：「我觉得可以彻底取消写手……本来我一直和智能体对话&让他改文章也会导致上下文膨胀，现在是他自己维护的吧」——写手派生的一次模型调用、一份独立上下文与一套回执转述没有换来更好的正文，反而让导演离正文远了一层。授权按既定设计实施（细节可微调、语义不变）。
+
+| # | 决策 | 取代 / 影响 | 说明 |
+|---|------|------------|------|
+| U1 | **写作子智能体整套裁撤**：删 `agent/writer.ts`（提示 / 交稿主持 / 回执全套）；正文由导演（主 agent 循环）自己分段写；`WriterReceipt` / `ReceiptItem` / `ReceiptList` 与 writer 槽的独占用法一并拆除 | 撤销 §15 的「单主智能体 + 写作子智能体」中写手一半；§20 T5 的「写手注入」随之改挂导演 | `agent/chapterTitle.ts` 接收章题与简报长度的纯函数；`agent/draft.ts` 接收自检闸（分段累计 / done 自检 / 退回最多 2 次 / `revise_draft` 改完自动复检） |
+| U2 | **`write_chapter_draft` 语义改为「开写」**：不再派写手——校验 brief（60–4000 字照旧）、进直写态、落开写卡（`meta.brief` 照旧）；范文起点（`genStyleRefs`）与本章指引（下一章要求槽）随开写回执注入；进度从 0 字报起，`job:progress` / `payload.progress` 链路不变 | 修订 §15 N2 | 导演自己 `submit_draft` 分段交（每段 ≤1500 字）、`done:true` 自检、被退回自己改；纯文本 ≥200 字直接输出仍整章收进草稿（不进聊天流）并推它继续——写手时代的兜底语义保留 |
+| U3 | **回执并入 `commit_chapter`**：加可选 `summary`（30–2000 字，同 `revise_chapter` 的 summary 语义，越界整次拒绝）与 `title`（覆盖规则照旧：真章题 > 开写章题 > 「未命名」，占位话不覆盖并在 data 里说明）；没有写手回执了，纪要不再有缺省值，没交时 data 提醒「前情梗概会缺这一章的素材」 | 取代写手 finish 回执；沉淀照旧走 `save_card` / `save_foreshadow` 的 evidence 核验 | 自检退回次数用完仍 major 时放行带报告，入书与否由导演决定（commit 的 data 带 major 注意） |
+| U4 | **`revise_chapter {brief}` = 导演整章重写**：brief 照旧收下（只查 4000 上限），进入与开写相同的直写态，`submit_draft` 分段交全章（不查字数），自检放行后自动 `replaceChapterContent` 并走同一套后台刷新（纪要 / 梗概 / 事件重抽、`summaryFresh` 语义不变）；free（chat）模式进入重写时把 `submit_draft` / `revise_draft` 临时补进工具清单（`allowedTools` 同步放行），任务结束后不再收走（再调会被「没有进行中的直写」拒掉）——取最小侵入，不为重写单开通道 | 修订 §15 R2 的 brief 路径与 §19 Q2 | 同一章的章节指引（当初的设计）随重写回执注入，冲突时以修改要求为准 |
+| U5 | **文风画像改挂导演系统提示**：`agentSystem` 在作者的文风设置与范文之后附「本书既有文风（系统整理，供参照）」（原来只有写手提示带）；`agentSystem` 导出供冒烟直调断言 | 修订 §14 M7「写手提示附文风」 | 写手裁撤后画像的唯一消费场景是导演自己动笔与审读 / 审计 |
+| U6 | **手机端不换血**：`labels.ts` 的 `write_chapter_draft` 中文名「派写手」→「开写」（键名不动）；进度条 / StreamRow 文案不动；本轮不出 APK，线上 APK 直到下次出包前仍显示旧文案 | — | 只改主进程，电脑端部署即生效 |
+| U7 | **冒烟**：`smoke-writer-subagent.mjs` 删除，新写 `smoke-direct-write.mjs`（开写卡 / 分段累计与进度 / 自检退回与负向词全位 / 自动复检 / commit 的 summary 与章题规则 / 纯文本兜底 / 退回次数用完 / 取消 / free 模式整章重写与直写工具临时进清单 / 章题纯函数）；全套桩的写手队列与「你是写作子智能体」身份行清零，直写链进主队列 | — | 直写比写手快得多，后台时序相应变紧：`smoke-robustness` 的别称预设应答改为按第 3 章正文识别，免得被改稿去抖的重抽吃掉 |

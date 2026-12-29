@@ -330,7 +330,7 @@ export interface EventContract {
   /** 任务状态变化（含 waiting_user 提醒、done/failed 终态） */
   'job:update': [jobId: string, job: Job]
   /**
-   * 生成进度（写手已写字数——正文不进聊天流，时间轴只报进度）；null = 写手收工，收起进度。
+   * 生成进度（直写已累计字数——正文不进聊天流，时间轴只报进度）；null = 直写收工，收起进度。
    * 同一份进度落在 job.payload.progress，断线重连后以它为准
    */
   'job:progress': [jobId: string, p: { phase: 'draft' | 'revise'; chars: number } | null]

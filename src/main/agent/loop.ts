@@ -6,8 +6,7 @@ import type {
   ContentBlock,
   LintReport,
   SampleInfo,
-  ToolDef,
-  WriterReceipt
+  ToolDef
 } from '../../shared/types.js'
 import { noteRevisedForArchive } from '../director/archive.js'
 import { callJson, callRaw, isAbortError, StepError } from '../director/callJson.js'
@@ -20,10 +19,26 @@ import {
 } from '../director/prompts.js'
 import { applyRevisePlan, genRevisePlan, type ReviseApplied } from '../director/steps.js'
 import { noteRevisedChapter } from '../director/storyRecap.js'
+import { styleProfileBlock } from '../director/styleProfile.js'
 import { lintChapter, stripHtmlComments } from '../lint.js'
 import { salvageTruncatedString } from '../llmOpenai.js'
 import * as store from '../store.js'
-import { chapterGuideSeed } from './chapterGuide.js'
+import { chapterGuideSeed, clipGuide, GUIDE_CLIP } from './chapterGuide.js'
+import {
+  BRIEF_MAX,
+  briefProblem,
+  briefTooLong,
+  cleanChapterTitle,
+  explicitChapterTitle,
+  isPlaceholderTitle
+} from './chapterTitle.js'
+import {
+  createDraftGate,
+  type DraftGate,
+  PLAIN_TEXT_MIN,
+  REVISE_DRAFT_DEF,
+  SUBMIT_DRAFT_DEF
+} from './draft.js'
 import {
   execTool,
   READ_TOOLS,
@@ -33,25 +48,14 @@ import {
   type ToolResult,
   toolDefs
 } from './tools.js'
-import {
-  BRIEF_MAX,
-  briefProblem,
-  briefTooLong,
-  cleanChapterTitle,
-  createWriter,
-  explicitChapterTitle,
-  isPlaceholderTitle,
-  receiptData,
-  receiptSummary,
-  type WriterRun
-} from './writer.js'
 
 /**
  * M6 agent 主循环：自由 LLM 工具循环（用户拍板「全面 agent 化」）。
  * - 普通工具（CRUD）走 execTool；主智能体的拦截工具在本文件：
- *   write_chapter_draft（派写作子智能体）/ read_last_draft / commit_chapter（落章）/ finish（收工）等。
- * - 同一个循环也是子智能体的运行器（runSubagent）：嵌套跑在父任务之下；调查员对作者不可见，
- *   写作子智能体只落工具卡（见 subagentSay）。
+ *   write_chapter_draft（开写）/ submit_draft / revise_draft（导演分段直写与改稿，交稿主持在 draft.ts）/
+ *   read_last_draft / commit_chapter（落章）/ revise_chapter / finish（收工）等。
+ *   写作子智能体已裁撤（DECISIONS §21）：正文由导演自己分段写。
+ * - 同一个循环也是子智能体的运行器（runSubagent）：嵌套跑在父任务之下；只读调查员对作者不可见。
  * - 工具卡=messages 表独立行（meta={kind:'tool',jobId,name,summary}），聊天流即工作日志。
  * - 每轮系统提示重新注入红线/正负词/文风（防长程遗忘）。
  */
@@ -102,13 +106,13 @@ export interface LoopOpts<I extends Injection = Injection> {
   bookId: string
   /** 给 agent 的任务指令（写章/聊天/自由任务） */
   task: string
-  /** 作者对本章的倾向（计划模式下留空，计划另给）：进写作子智能体提示的「作者对本章的交代」 */
+  /** 作者对本章的倾向（计划模式下留空，计划另给）：随任务文本交给导演，入书时种进章节指引 */
   chapterDirection?: string
-  /** 计划模式下作者已批准的本章计划：进写作子智能体的记忆简报 */
+  /** 计划模式下作者已批准的本章计划：随任务文本交给导演，入书时种进章节指引的「作者交代」 */
   chapterPlan?: string
   /**
-   * 作者提前登记的下一章要求（lines.next_guide，jobs.ts 开跑时读出来）：进任务文本与写作子智能体的「本章指引」；
-   * 入书时与作者交代、任务简报一起种进这一章的章节指引（chapters.guide）
+   * 作者提前登记的下一章要求（lines.next_guide，jobs.ts 开跑时读出来）：随任务文本交给导演，
+   * write_chapter_draft 开写时作为「本章指引」注入；入书时与作者交代、任务简报一起种进这一章的章节指引（chapters.guide）
    */
   chapterGuide?: string
   /** 对话历史（ChatMessage 文本投影；写章任务通常为空） */
@@ -126,7 +130,7 @@ export interface LoopOpts<I extends Injection = Injection> {
   maxTurns?: number
   /** 覆盖系统提示（子智能体用自己的提示；默认导演人格 agentSystem） */
   system?: string
-  /** 模型槽（默认 director；写作子智能体走 writer 槽） */
+  /** 模型槽（默认 director） */
   slot?: ModelSlot
   /** 每轮输出预算（默认：思考关 4000、思考开 16384；截断补救轮翻倍） */
   maxTokens?: number
@@ -154,8 +158,8 @@ export interface LoopOpts<I extends Injection = Injection> {
   /** 本轮流式输出中途断线、将从头重试时回调（jobs 层借此清空已推给前端的半截内容） */
   onRestart?: () => void
   /**
-   * 生成进度（写手已写字数）：实时推给前端并落进任务 payload。
-   * null = 写手收工（不论成败），进度条收起。
+   * 生成进度（直写已累计字数）：实时推给前端并落进任务 payload。
+   * null = 直写收工（入书 / 替换 / 取消），进度条收起。
    */
   onProgress?: (p: { phase: 'draft' | 'revise'; chars: number } | null) => void
   /** 落一条 assistant 消息（agent 白话/工具卡） */
@@ -203,7 +207,7 @@ export function interceptorDefs(mode: 'chapter' | 'free'): ToolDef[] {
     {
       name: 'revise_chapter',
       description:
-        '改已有章。默认局部替换：先 read_chapter 读原文，把要改处直接给 edits（find=原文逐字引文，replace=改后文本，空串=删除；未点名处一字不动）。作者明确要求推倒重写时传 brief（整章重写的修改要求），由写作子智能体重写。只改章题时传 title（书名号和「第 N 章」序号会自动去掉；可与 edits / brief 同用，只给 title 就是纯改章题、正文不动）。改完正文顺手交 summary（按新正文写的本章新纪要，传了就直接落库、后台不再重写）；只传 summary（没有 edits / brief / title）= 只更新本章纪要、正文与章题不动。只给 instruction 时由模型出改稿方案兜底，命中率不如自己给 edits。',
+        '改已有章。默认局部替换：先 read_chapter 读原文，把要改处直接给 edits（find=原文逐字引文，replace=改后文本，空串=删除；未点名处一字不动）。作者明确要求推倒重写时传 brief（整章重写的修改要求），你按它整章重写：submit_draft 分段交重写后的全章，done 自检通过后系统自动替换进原章。只改章题时传 title（书名号和「第 N 章」序号会自动去掉；可与 edits / brief 同用，只给 title 就是纯改章题、正文不动）。改完正文顺手交 summary（按新正文写的本章新纪要，传了就直接落库、后台不再重写）；只传 summary（没有 edits / brief / title）= 只更新本章纪要、正文与章题不动。只给 instruction 时由模型出改稿方案兜底，命中率不如自己给 edits。',
       input_schema: {
         type: 'object',
         properties: {
@@ -232,12 +236,13 @@ export function interceptorDefs(mode: 'chapter' | 'free'): ToolDef[] {
           },
           brief: {
             type: 'string',
-            description: '整章重写时传：给写作子智能体的修改要求（与 edits 二选一）'
+            description:
+              '整章重写时传：你的修改要求（与 edits 二选一）。传后你按它整章重写，submit_draft 分段交全章'
           },
           title: {
             type: 'string',
             description:
-              '改章题（标题）。只给 title（或 title + instruction、但没有 edits / brief）就是纯改章题：正文、纪要、字数都不动。书名号和「第 N 章」序号会自动去掉；空、占位话（未定 / 由写手拟题）、超过 24 字会被拒。要同时改正文，配合 edits 或 brief 一起给。'
+              '改章题（标题）。只给 title（或 title + instruction、但没有 edits / brief）就是纯改章题：正文、纪要、字数都不动。书名号和「第 N 章」序号会自动去掉；空、占位话（未定 / 由你自己拟题）、超过 24 字会被拒。要同时改正文，配合 edits 或 brief 一起给。'
           },
           summary: {
             type: 'string',
@@ -310,7 +315,7 @@ export function interceptorDefs(mode: 'chapter' | 'free'): ToolDef[] {
       {
         name: 'write_chapter_draft',
         description:
-          '派写作子智能体写本章正文。brief=你写好的任务简报（60-4000 字，一般 300-1500 字够用）：本章要发生什么、出场人物与各自要点、要埋/收的伏笔、基调与节奏、想模仿的句子与要避免的。写手带着记忆简报自己查人设/设定/前文/范文，分段交稿，自检不过会被退回自己改。只回传章题/字数/自检报告/纪要与沉淀线索（不回灌全文，要看用 read_last_draft）。章题没定就不传 title 或留空，不要写占位说明——写手会在回执里拟题，入书时还可用 commit_chapter 的 title 改定。',
+          '开写本章正文（正文由你自己分段写，不再有写手）。brief=你写好的任务简报（60-4000 字，一般 300-1500 字够用）：本章要发生什么、出场人物与各自要点、要埋/收的伏笔、基调与节奏、想模仿的句子与要避免的。调它之后用 submit_draft 分段交正文（每段 1500 字以内），全部交完传 done:true 自检；被退回用 revise_draft 就地改。章题没定就不传 title 或留空，不要写占位说明——commit_chapter 时再定（2-12 字）。',
         input_schema: {
           type: 'object',
           properties: {
@@ -330,18 +335,18 @@ export function interceptorDefs(mode: 'chapter' | 'free'): ToolDef[] {
       {
         name: 'commit_chapter',
         description:
-          '正文定稿入书（调它之前必须已有一稿通过或你判断可接受的 write_chapter_draft）。纪要可省略：缺省用写手回执里的纪要。章题可在这里改定（title）；不传沿用草稿章题。',
+          '正文定稿入书（先 submit_draft {done:true} 自检通过）。summary=本章纪要（30-2000 字，按正文写：关键事件、人物状态或关系的变化、伏笔、结尾局面）——没有它前情梗概就缺这一章的素材，必须交。title=章题（2-12 字，不带书名号、不写「第 N 章」；开写时没给就现在给），不传沿用开写时的章题（都没有按「未命名」入书）。',
         input_schema: {
           type: 'object',
           properties: {
             summary: {
               type: 'string',
-              description: '可选：本章纪要（100-200字，并进前情梗概）；不传用写手回执里的纪要'
+              description: '本章纪要（30-2000 字，并进前情梗概）'
             },
             title: {
               type: 'string',
               description:
-                '可选：改定章题（2-12 字，不带书名号、不写「第 N 章」）；不传沿用草稿章题'
+                '可选：改定章题（2-12 字，不带书名号、不写「第 N 章」）；不传沿用开写时的章题'
             }
           }
         }
@@ -349,7 +354,7 @@ export function interceptorDefs(mode: 'chapter' | 'free'): ToolDef[] {
       {
         name: 'read_last_draft',
         description:
-          '读最近一稿（写手交的正文，入书前可读）：默认从头 2000 字；from=从第几字起；maxChars 最多 8000。写手回执不回灌全文，要核对细节时用它。',
+          '读你已交的正文草稿（入书前可读）：默认从头 2000 字；from=从第几字起；maxChars 最多 8000。',
         input_schema: {
           type: 'object',
           properties: {
@@ -357,7 +362,9 @@ export function interceptorDefs(mode: 'chapter' | 'free'): ToolDef[] {
             maxChars: { type: 'number', description: '本次取多少字（默认 2000，上限 8000）' }
           }
         }
-      }
+      },
+      SUBMIT_DRAFT_DEF,
+      REVISE_DRAFT_DEF
     )
   }
   return defs
@@ -383,14 +390,14 @@ function sampleBlock(book: Book): string {
 ## 绑定范文
 ${list}
 - read_sample 支持四种读法：toc 看目录（卷名/章节名清单，找不到位置时先用它）、chapter 章号直达（如第 3 章）、query 关键词检索（如「登船」「林岸」）、offsetPct 百分比翻页。
-- 用途：模仿句式/节奏/叙事腔调——绝不抄内容、不搬人物情节。动笔前按本章要素检索一段找语感（派写手时系统也会自动检索一段范文起点带给写手，写手自己还能 read_sample）。`
+- 用途：模仿句式/节奏/叙事腔调——绝不抄内容、不搬人物情节。动笔前按本章要素检索一段找语感（write_chapter_draft 开写时系统也会自动检索一段范文起点带给你，更多语感自己 read_sample）。`
 }
 
 /**
  * 范文起点检索（用户决策：不固定截开头，动笔前按本章内容主动检索注入；
  * 检索词由 LLM 决定——按本章的场景/动作/意象/情绪自选，而非程序硬提人名）。
- * 一次轻量 LLM 调用出词 → 取首个命中片段（约 1200 字）给写作子智能体当起点；
- * 要更多语感由写手自己 read_sample，不再多段注入。
+ * 一次轻量 LLM 调用出词 → 取首个命中片段（约 1200 字）随 write_chapter_draft 的回执带给导演当起点；
+ * 要更多语感导演自己 read_sample，不再多段注入。
  * 出词失败或全 miss 返回 ''（不注入，不阻断写章）。
  */
 export async function genStyleRefs(
@@ -463,8 +470,8 @@ function memoryBrief(lineId: string): string {
     : ''
 }
 
-/** agent 系统提示（每轮重建，红线/正负词/文风/记忆简报随库内最新值注入） */
-function agentSystem(
+/** agent 系统提示（每轮重建，红线/正负词/文风/文风画像/记忆简报随库内最新值注入）；冒烟直调它断言提示内容 */
+export function agentSystem(
   book: Book,
   lineId: string,
   mode: 'chapter' | 'free',
@@ -475,19 +482,18 @@ function agentSystem(
       ? `
 
 ## 写章任务纪律（当前处于写章流程；走向由作者在聊天里给出或由你自主拟定）
-1. 先 get_write_context 拿上下文（钉选设定/前情梗概/伏笔/人物现状/最近事件/近章），定本章走向。${book.sampleSources.length ? '需要找语感可用 read_sample 按本章要素检索一段范文（派写手时系统也会自动检索一段带给写手）。' : ''}
-2. 写任务简报，调 write_chapter_draft 派写作子智能体：简报 60-4000 字，写清本章要发生什么、出场人物与各自要点、要埋/收的伏笔、基调与节奏、想模仿的句子与要避免的；章题定了就带上（title），没定就不传、不要写占位说明——写手会在回执里拟题，入书时还可用 commit_chapter 的 title 改定。写手带着记忆简报自己查人设/设定/前文/范文，分段交稿，自检不过会被退回自己改。你拿到的只有章题/字数/自检报告/纪要与沉淀线索，不回灌全文——要核对细节用 read_last_draft。
-3. 回执的自检报告仍有 major、或走向写偏了：先 read_last_draft 看一眼再定。写手自检不过会被退回自己改，只在需要整章重来时再派一次 write_chapter_draft；自检退回两轮仍 major 的字数/接缝问题，若你判断无法两全→commit 前在 finish 里说明，或与作者商量（作者接受瑕疵）。
-4. commit_chapter（纪要可省略，缺省用回执里的纪要）后立即做沉淀，evidence 照抄回执里的原句：新设定 save_card、人物动向 patch_character_state、伏笔三态 save_foreshadow。save_card / save_foreshadow 必须附 evidence（本章正文里连续的一句原话，逐字照抄）——系统会核对原句确在正文里，对不上会退回让你重提；正文里没有写到的不许存；回执里标明「已丢弃」的线索不要照抄，先 read_last_draft 找到正确原句。这是纪律，不许跳过。
-5. 全部做完 finish 收尾（汇报+建议下一章走向）。`
+1. 先 get_write_context 拿上下文（钉选设定/前情梗概/伏笔/人物现状/最近事件/近章），定本章走向。${book.sampleSources.length ? '需要找语感可用 read_sample 按本章要素检索一段范文（write_chapter_draft 开写时系统也会自动检索一段范文起点带给你）。' : ''}
+2. 写任务简报，调 write_chapter_draft 开写：简报 60-4000 字，写清本章要发生什么、出场人物与各自要点、要埋/收的伏笔、基调与节奏、想模仿的句子与要避免的；章题定了就带上（title），没定就不传、不要写占位说明。正文由你自己分段写：submit_draft 每段 1500 字以内、直接接着已交内容写（不重复开头、不把正文当普通回复输出）；本章写完传 done:true 自检，被退回就用 revise_draft 就地改（改完自动复检，最多退回两次，仍不过就带着报告入书）。
+3. commit_chapter 入书：summary 交本章纪要（30-2000 字，按正文写），章题没定就一并给 title（2-12 字）。入书后立即做沉淀，evidence 照抄正文原句：新设定 save_card、人物动向 patch_character_state、伏笔三态 save_foreshadow。save_card / save_foreshadow 必须附 evidence（本章正文里连续的一句原话，逐字照抄）——系统会核对原句确在正文里，对不上会退回让你重提；正文里没有写到的不许存。这是纪律，不许跳过。
+4. 全部做完 finish 收尾（汇报+建议下一章走向）。`
       : `
 
 ## 自由任务纪律
 - 先查再答：凡涉及书里已发生的事、人物、设定、伏笔（谁做过什么、关系如何、某个设定是什么），先用工具核对（get_write_context / get_character / get_card / list_foreshadows / search_project），再回答。你对这本书的记忆只有末尾的记忆简报，简报里没有的不能凭印象说。
 - 查不到就明说「书里还没写到」或「我不确定」，并告诉作者怎么核实；不许编细节圆场。
 - 作者表达的长期偏好（文风、节奏、口味、禁忌、终局方向）必须落库，不能只聊不记：当轮用 save_card 存成钉选卡（pinned=true、kind=custom、标题写明是作者偏好如「作者口味：不要感情线」、内容写进 authorText），之后每章写作都会带上；能进书配置的（文风/红线/正负词）同时用 update_book_config 写进去。
-- 你没有 commit_chapter/write_chapter_draft 权限（写新章走「写下一章」流程，由写章任务里的主智能体自主定走向）。
-- 作者要在已有章上改稿→revise_chapter：局部修改先 read_chapter 读原文，把要改处直接给 edits（原文→改后）；作者明确要求推倒重写才传 brief，由写作子智能体整章重写。维护设定/人物/伏笔/红线/正负词→对应工具。
+- 你没有 commit_chapter/write_chapter_draft 权限（写新章走「写下一章」流程，由写章任务里的导演自主定走向）。
+- 作者要在已有章上改稿→revise_chapter：局部修改先 read_chapter 读原文，把要改处直接给 edits（原文→改后）；作者明确要求推倒重写才传 brief，你按修改要求整章重写（submit_draft 分段交全章，done 自检通过后自动替换进原章）。维护设定/人物/伏笔/红线/正负词→对应工具。
 - 作者要写新章→直接调 propose_chapter（可带方向提示）排进写章队列，并告诉作者「已开章」；界面上没有「写下一章」按钮，不要让作者去找。
 - 承诺即执行：凡对作者说「这就改/马上改/现在就动手」，必须在同一轮调用对应工具完成，只说不做是违规；改不动就明说原因，不许空头承诺。反过来，别把问句、建议或等作者拍板的报告说成承诺——要作者拿主意的就直接问，不要先说「我就改」再等回复。`
   // 只读是作者显式打开的（2026-12-01 事故后加的开关）：上面「偏好必须落库」「承诺即执行」两条这一轮都不适用，得明说
@@ -505,7 +511,7 @@ ${bookBasics(book)}
 ${redlineBlock(book)}
 ${wordListBlock(book)}
 ${styleBlock(book)}
-${sampleBlock(book)}
+${sampleBlock(book)}${styleProfileBlock(book.id)}
 ${chapterDiscipline}${readonlyBlock}
 
 ## 工具纪律
@@ -513,7 +519,7 @@ ${chapterDiscipline}${readonlyBlock}
 - 删除类工具已自动快照兜底，但删除前仍要确认作者意图。
 - 工具结果太长会被截断，需要细节就用读类工具分页看。
 - 要翻大量资料但只需要结论（摸人物关系、查伏笔现状、找前文原句）时，派 spawn_subagent 去调查——它只把最终结论带回你的上下文，省你自己的空间。日常单点查询不必派。
-- 章节指引（update_chapter_guide）是每章一份「写给这一章的要求」，写手写这一章时带着它、read_chapter 也会带回它——别让作者的要求只留在聊天里被忘掉：作者对还没写的章提了要求而这次不动笔，当场 update_chapter_guide（不传 chapterId）登记为下一章要求；写新章先看 get_write_context 的「下一章已登记的要求」。
+- 章节指引（update_chapter_guide）是每章一份「写给这一章的要求」，写这一章、改这一章时都带着它（write_chapter_draft / revise_chapter 的回执会注入）、read_chapter 也会带回它——别让作者的要求只留在聊天里被忘掉：作者对还没写的章提了要求而这次不动笔，当场 update_chapter_guide（不传 chapterId）登记为下一章要求；写新章先看 get_write_context 的「下一章已登记的要求」。
 - 改稿前作者提的新要求，先 update_chapter_guide 的 append 进该章指引再动手；作者推翻了旧设计，顺手改 / 清那份指引。read_chapter 带回的本章指引是改稿的依据（作者本次明确推翻的除外）。
 - revise_chapter 改完正文要顺手交 summary（本章新纪要，按新正文写）——不交的话后台只会照正文重写纪要，不知道你改了什么设定；涉及设定变化的（某伏笔已废、某关系已变），再用 patch_recap 把前情梗概里被这次改稿推翻的说法改掉或删掉，不然旧说法会一直留在记忆里。${memoryBrief(lineId)}`
 }
@@ -644,22 +650,18 @@ function clipData(s: string): string {
   return s.length > MAX_DATA ? `${s.slice(0, MAX_DATA)}\n…（结果过长已截断）` : s
 }
 
-/** 子智能体规格：research=只读调查员；write=写作子智能体 */
+/** 子智能体规格（写手已裁撤，只剩只读调查员） */
 export interface SubagentSpec {
-  kind: 'research' | 'write'
+  kind: 'research'
   /** 首条 user 消息：任务本身 */
   task: string
   system: string
   tools: ToolDef[]
-  /** 模型槽：调查员与导演同槽；写手走 writer 槽 */
+  /** 模型槽：调查员与导演同槽 */
   slot: ModelSlot
   /** 每轮输出预算；不传用循环默认值 */
   maxTokens?: number
   intercept?: ToolInterceptor
-  /**
-   * 作者可见（缺省不可见）：每调一个清单内的工具落一张工具卡，返回值并进卡片 meta（写手带累计字数）
-   */
-  cardMeta?: () => Record<string, unknown>
 }
 
 /** 子智能体的宿主：父任务的取消信号、看门狗喂狗、进度出口与工具卡出口，嵌套循环原样透传 */
@@ -675,30 +677,13 @@ export interface SubagentHost {
 }
 
 /**
- * 子智能体的轮数上限：调查翻十几轮资料够用；写手分段交稿带两轮退回回改、中间还要读人设与前文，
- * 12 轮实锤不够（第 7 章：5 段交稿 + 2 次读 + 2 次退回就跑满，回执都没交）——给到 16
+ * 子智能体的轮数上限：调查翻十几轮资料够用。
  */
-const SUBAGENT_MAX_TURNS = { research: 12, write: 16 } as const
-const SUBAGENT_LABEL = { research: '调查员', write: '写作子智能体' } as const
+const SUBAGENT_MAX_TURNS = { research: 12 } as const
+const SUBAGENT_LABEL = { research: '调查员' } as const
 
 /**
- * 子智能体的工具卡出口。缺省对作者不可见（调查员、没给 cardMeta 的规格）；
- * 给了的每调一个清单内的工具落一张卡——白话与思考照旧不进时间轴（正文更不进），
- * 清单外的工具是模型幻觉、系统当面拒掉就算完，不给作者看。
- */
-function subagentSay(spec: SubagentSpec, host: SubagentHost): LoopOpts['say'] {
-  const say = host.say
-  if (!spec.cardMeta || !say) return () => {}
-  const allowed = new Set(spec.tools.map((t) => t.name))
-  return (content, meta) => {
-    if (meta?.kind !== 'tool' || !allowed.has(String(meta.tool))) return
-    say(content, { ...meta, ...spec.cardMeta?.() })
-  }
-}
-
-/**
- * 子智能体运行器：调查员与写手共用一套嵌套循环。
- * - 默认对作者不可见（say 空操作）；要给作者看的由 subagentSay 落工具卡
+ * 子智能体运行器（只读调查员）：嵌套循环，默认对作者不可见（say 空操作）。
  * - 透传父循环的取消信号与喂狗：子循环卡死，父任务的看门狗照杀
  * - 只能调自己清单里的工具：模型幻觉出清单外的写工具也拒
  */
@@ -714,10 +699,9 @@ async function runSubagent(spec: SubagentSpec, host: SubagentHost): Promise<Loop
     system: spec.system,
     slot: spec.slot,
     maxTokens: spec.maxTokens,
-    say: subagentSay(spec, host),
+    say: () => {},
     signal: host.signal,
     onTurn: host.onTurn,
-    onProgress: host.onProgress,
     readOnly: host.readOnly,
     subagent: { intercept: spec.intercept }
   })
@@ -729,25 +713,12 @@ async function runSubagent(spec: SubagentSpec, host: SubagentHost): Promise<Loop
   return child
 }
 
-/**
- * 派写作子智能体并主持进度条：动笔即报 0 字，收工（不论成败、含取消）清进度——
- * 写手交完稿后导演还要定稿、沉淀，这时进度条不能再显示「写手已写 N 字」。
- */
-async function runWriter(writer: WriterRun, host: SubagentHost): Promise<LoopResult> {
-  host.onProgress?.({ phase: writer.phase, chars: 0 })
-  try {
-    return await runSubagent(writer.spec, host)
-  } finally {
-    host.onProgress?.(null)
-  }
-}
-
 /** 任务简报在卡面上直接露出的字数（全文进卡片详情，点开看） */
 const BRIEF_EXCERPT = 120
 
 /**
- * 「派写手」卡在动笔前就上墙：作者先看到导演给了写手什么任务，写手的工具卡跟在它后面，
- * 而不是等整章写完才补一张派写手的卡。
+ * 「开写」卡在动笔前就上墙：作者先看到导演给这一章定的任务简报，
+ * 而不是等分段交稿的卡陆陆续续出来才见着简报。
  */
 function sayDispatch(
   opts: Pick<LoopOpts, 'jobId' | 'say'>,
@@ -780,15 +751,35 @@ export async function runAgentLoop<I extends Injection = Injection>(
     book = initial
   }
 
-  // 写章会话内暂存的最近一稿（commit_chapter / read_last_draft 用）：全文只在这里，不回灌给主智能体
-  let lastDraft: {
+  /**
+   * 直写态（写手裁撤后，正文由导演在本循环里分段写）：
+   * - new = write_chapter_draft 开写的新章，commit_chapter 入书
+   * - rewrite = revise_chapter {brief} 进入的整章重写，自检放行后自动替换进原章
+   * 交稿主持（分段累计 / 自检闸 / 自动复检）在 draft.ts 的 DraftGate；草稿只在内存里，不落库
+   */
+  type DirectNew = {
+    kind: 'new'
+    gate: DraftGate
+    /** 导演给的章题（占位话开写时不记，commit_chapter 时给或按「未命名」入书） */
     title: string
-    /** 主智能体给写手的任务简报（入书时种进章的章节指引） */
+    /** 任务简报（入书时种进章的章节指引） */
     brief: string
-    content: string
-    report: LintReport
-    receipt: WriterReceipt
-  } | null = null
+    targetWords: number
+  }
+  type DirectRewrite = {
+    kind: 'rewrite'
+    gate: DraftGate
+    chapterId: string
+    chapterTitle: string
+    originalWords: number
+    /** 改稿指令的摘要（完成话里「已按「…」整章重写」用） */
+    instructionBrief: string
+    summaryGiven: boolean
+    summaryText: string
+    renameSuffix: string
+  }
+  type DirectState = DirectNew | DirectRewrite
+  let draft: DirectState | null = null
   let chaptersCommitted = 0
   let finishText = ''
   let lastFinishMessage = ''
@@ -798,23 +789,82 @@ export async function runAgentLoop<I extends Injection = Injection>(
   let budget = maxTurns
   /** 已送达的插话原文：上下文压缩时并入 task 消息，作者的话永远留在上下文里 */
   const injected: Array<{ text: string; readOnly: boolean }> = []
-  // 子智能体只能调自己清单里的工具（runOne 里核对）
+  // 模型每轮请求带的工具清单：free 模式进整章重写时临时补上直写工具（allowedTools 同步放行）
+  const activeTools = [...opts.tools]
+  // 模型只能调清单里的工具（runOne 里核对）；直写工具按需加入
   const allowedTools = new Set(opts.tools.map((t) => t.name))
+  /** free（chat）模式没有直写工具：revise_chapter {brief} 进入整章重写时补进清单（下一轮请求起生效） */
+  const ensureDirectTools = (): void => {
+    const names = new Set(activeTools.map((t) => t.name))
+    for (const def of [SUBMIT_DRAFT_DEF, REVISE_DRAFT_DEF]) {
+      if (!names.has(def.name)) {
+        activeTools.push(def)
+        allowedTools.add(def.name)
+      }
+    }
+  }
 
   const messages: ChatMessage[] = [...opts.history, { role: 'user', content: task }]
   const historyLen = opts.history.length
   let taskNote = '' // 并入 task 消息尾部的历次〔前情工作纪要〕
   const signal = opts.signal
-  // 派子智能体时的宿主：取消信号、喂狗、进度与工具卡出口都挂在父任务上
+  // 派子智能体（只读调查员）时的宿主：取消信号与喂狗挂在父任务上
   const subHost: SubagentHost = {
     jobId,
     bookId,
     signal,
     onTurn: opts.onTurn,
-    onProgress: opts.onProgress,
-    say: opts.say,
     get readOnly() {
       return readOnly
+    }
+  }
+
+  /** 改稿后的后台刷新（纪要重写 / 梗概合并 / 事件重抽）；summaryFresh = 导演交了新纪要，后台只并入不重写 */
+  const noteRevised = (chapterId: string, summaryFresh: boolean): void => {
+    if (opts.onChapterRevised) opts.onChapterRevised(chapterId, { summaryFresh })
+    else {
+      noteRevisedChapter(chapterId, { summaryFresh })
+      noteRevisedForArchive(chapterId)
+    }
+  }
+
+  /**
+   * 整章重写放行（自检通过或退回次数用完都放——作者保留最终决定权）：
+   * 把重写稿替换进原章（不再留底），走与 revise_chapter 的 edits 路径同一套后台刷新，收直写态。
+   */
+  function finishRewrite(lead: string): ToolResult {
+    const d = draft
+    if (d?.kind !== 'rewrite') {
+      return {
+        ok: false,
+        summary: '没有进行中的整章重写',
+        data: '现在没有重写中的草稿。要整章重写就调 revise_chapter {brief}。'
+      }
+    }
+    const clean = stripHtmlComments(d.gate.content())
+    throwIfAborted()
+    store.replaceChapterContent(d.chapterId, clean)
+    if (d.summaryGiven) store.updateChapterSummary(d.chapterId, d.summaryText)
+    noteRevised(d.chapterId, d.summaryGiven)
+    const report = d.gate.finalReport()
+    const majors = report.issues.filter((i) => i.level === 'major').length
+    // 直写收工：进度条收起
+    opts.onProgress?.(null)
+    draft = null
+    const summaryNote = d.summaryGiven
+      ? '本章纪要已按你交的落库（后台不再重写）'
+      : '本章纪要与前情梗概会在后台按新正文刷新'
+    return {
+      ok: true,
+      summary: majors
+        ? `重写《${d.chapterTitle}》完成（自检有 ${majors} 处要改）`
+        : `重写《${d.chapterTitle}》完成`,
+      data: `《${d.chapterTitle}》已按「${d.instructionBrief}」整章重写并替换${
+        lead ? `（${lead}）` : ''
+      }（现在 ${report.wordCount} 字，原章 ${d.originalWords} 字）。${summaryNote}。lint：${lintNote(report)}${d.renameSuffix}`,
+      card: `整章重写完成：现在 ${report.wordCount} 字（原章 ${d.originalWords} 字）${
+        majors ? `，自检仍有 ${majors} 处要改` : ''
+      }。${summaryNote}。`
     }
   }
 
@@ -996,7 +1046,7 @@ ${rows}
       }
     }
     // 工具卡（作者可见的工作日志）：详情缺省用结果数据、截 2000 字防膨胀（全文走 resultBlocks 给 LLM）；
-    // 工具可以用 card 换成给作者看的说明（写手的交稿卡不带正文），cardMeta 并进 meta（累计字数 / 任务简报）
+    // 工具可以用 card 换成给作者看的说明（直写的交稿卡不带正文），cardMeta 并进 meta（累计字数 / 任务简报）
     opts.say((result.card ?? result.data).slice(0, 2000), {
       kind: 'tool',
       jobId,
@@ -1050,7 +1100,7 @@ ${rows}
         jsonHint: '',
         params: {
           messages,
-          tools: opts.tools,
+          tools: activeTools,
           responseFormat: 'text',
           maxTokens: truncNudges > 0 ? baseMax * 2 : baseMax
         },
@@ -1064,6 +1114,21 @@ ${rows}
     // 思考块独立成卡（opencode 式交错：思考→工具→对话按真实顺序上墙）
     if ((res.thinking ?? '').trim()) {
       opts.say((res.thinking ?? '').trim().slice(0, 4000), { kind: 'thinking', jobId })
+    }
+    // 直写兜底：草稿开着时导演把正文直接当回复输出——够一章就收进草稿（不进聊天流），推它继续交
+    const prose = res.text.trim()
+    const dw = draft as DirectState | null
+    if (prose && !res.toolUses.length && dw && nonspaceLen(prose) >= PLAIN_TEXT_MIN) {
+      dw.gate.absorb(prose)
+      turn++
+      messages.push(assistantMessage(prose, res.thinking))
+      messages.push({
+        role: 'user',
+        content: `（系统提示：你把正文直接当回复输出了，已收进草稿（累计 ${dw.gate.words()} 字），没有进聊天时间轴。继续用 submit_draft 交下一段；本章写完传 done:true 自检${
+          dw.kind === 'rewrite' ? '，通过后系统自动替换进原章' : ''
+        }。）`
+      })
+      continue
     }
     // 白话（有 tool_use 时通常为空，跳过落消息避免噪音）
     if (res.text.trim() && !res.toolUses.length) {
@@ -1179,7 +1244,11 @@ ${rows}
     switch (name) {
       case 'finish': {
         lastFinishMessage = String(input.message ?? '')
-        return { ok: true, summary: '收工', data: '已收尾' }
+        // 收工时还有一稿没定稿：提醒一句（带着没入书的草稿收工，这一稿就丢了）
+        const draftNote = draft
+          ? '（提醒：还有一稿没有定稿——新章用 commit_chapter 入书，整章重写随 done 自检通过自动替换；这样收工这一稿就丢了。）'
+          : ''
+        return { ok: true, summary: '收工', data: `已收尾${draftNote}` }
       }
       case 'write_chapter_draft': {
         const b = store.getBook(bookId) ?? book
@@ -1188,7 +1257,7 @@ ${rows}
         const brief = String(input.brief ?? '').trim()
         const problem = briefProblem(brief)
         if (problem) return { ok: false, summary: '任务简报不合格', data: problem }
-        // 导演给的是占位章题（「未定，由写手拟题」之类）：不露占位话，这一章按「第 N 章」称呼，章题交给写手在回执里拟
+        // 导演给的是占位章题（「未定，由你自己拟题」之类）：不露占位话，这一章按「第 N 章」称呼，commit_chapter 时再定题
         const given = cleanChapterTitle(input.title)
         const untitled = isPlaceholderTitle(given)
         const position = store.effectiveChapters(line.id).length + 1
@@ -1201,55 +1270,73 @@ ${rows}
             : b.targetWords
         sayDispatch(opts, name, `写${heading}`, brief)
         const styleRefs = await genStyleRefs(b, { title: heading, text: brief }, signal)
-        const writer = createWriter({
+        // 进直写态：不再派写手（DECISIONS §21），正文由导演自己 submit_draft 分段交
+        const gate = createDraftGate({
           book: b,
           lineId: line.id,
-          brief,
-          needsTitle: untitled,
-          // 走向卡早已废除：写手看的是作者的真实倾向（或已批准的计划），不是任务指令原文
-          direction: opts.chapterDirection,
-          plan: opts.chapterPlan,
           targetWords,
-          guide: opts.chapterGuide,
-          styleRefs: styleRefs || undefined,
           signal,
-          onProgress: opts.onProgress
+          onProgress: (chars) => opts.onProgress?.({ phase: 'draft', chars })
         })
-        const child = await runWriter(writer, subHost)
-        const outcome = writer.session.settle(child.text)
-        if (!outcome.ok) {
-          return {
-            ok: false,
-            summary: outcome.summary,
-            data: outcome.data,
-            card: '写手没有交出正文，这一章没有写成。'
-          }
-        }
-        // 导演给了真章题用导演的；占位的用写手回执里拟的；两边都没有才「未命名」
-        const title = untitled ? outcome.receipt.title || '未命名' : given
-        lastDraft = {
-          title,
-          brief,
-          content: outcome.content,
-          report: outcome.report,
-          receipt: outcome.receipt
-        }
+        draft = { kind: 'new', gate, title: untitled ? '' : given, brief, targetWords }
+        opts.onProgress?.({ phase: 'draft', chars: 0 })
+        // 本章指引（作者提前登记的下一章要求）随开写注入，必须照办
+        const guide = (opts.chapterGuide ?? '').trim()
         return {
           ok: true,
-          summary: receiptSummary(title, outcome, untitled ? { position } : {}),
-          data: receiptData(title, targetWords, outcome, untitled ? { position } : {}),
-          card: outcome.card
+          summary: `开写${heading}`,
+          data: [
+            `已开写${heading}（目标 ${targetWords} 字）。正文用 submit_draft 分段交（每段 1500 字以内，直接接着已交内容写，不重复开头）；本章写完传 done:true 跑自检；被退回用 revise_draft 就地改（改完自动复检）。`,
+            guide
+              ? `## 本章指引（写作前定下的设计与要求，必须照办）\n${clipGuide(guide, GUIDE_CLIP)}`
+              : '',
+            untitled
+              ? '章题没定：commit_chapter 时给 title（2-12 字，不带书名号、不写「第 N 章」）。'
+              : '',
+            styleRefs
+              ? `## 范文起点（按本章内容自动检索；模仿句式节奏，严禁照抄内容或人名地名）\n${styleRefs}`
+              : ''
+          ]
+            .filter(Boolean)
+            .join('\n\n')
         }
       }
+      case 'submit_draft': {
+        if (!draft) {
+          return {
+            ok: false,
+            summary: '没有进行中的直写',
+            data: '先 write_chapter_draft 开写（写章任务）或 revise_chapter {brief} 进入整章重写，再用 submit_draft 交正文。'
+          }
+        }
+        const r = draft.gate.submit(input)
+        if (r) return r
+        // 自检放行：新章提示去 commit_chapter；整章重写替换进原章
+        return draft.kind === 'rewrite' ? finishRewrite('') : draft.gate.passResult()
+      }
+      case 'revise_draft': {
+        if (!draft) {
+          return {
+            ok: false,
+            summary: '没有进行中的直写',
+            data: '先 write_chapter_draft 开写（写章任务）或 revise_chapter {brief} 进入整章重写，再用 revise_draft 改草稿。'
+          }
+        }
+        const r = draft.gate.revise(input)
+        if (r) return r
+        const lead = `已替换 ${draft.gate.lastHits} 处，现在 ${draft.gate.words()} 字`
+        return draft.kind === 'rewrite' ? finishRewrite(lead) : draft.gate.passResult(lead)
+      }
       case 'read_last_draft': {
-        if (!lastDraft) {
+        if (!draft) {
           return {
             ok: false,
             summary: '没有草稿',
-            data: '现在没有草稿：先 write_chapter_draft 派写手；已入书的章用 read_chapter 读。'
+            data: '现在没有草稿：先 write_chapter_draft 开写（写章任务）或 revise_chapter {brief} 进入整章重写；已入书的章用 read_chapter 读。'
           }
         }
-        const total = lastDraft.content.length
+        const content = draft.gate.content()
+        const total = content.length
         const from = Math.min(
           Math.max(0, Math.trunc(Number(input.from) || 0)),
           Math.max(0, total - 1)
@@ -1263,28 +1350,51 @@ ${rows}
         return {
           ok: true,
           summary: `读草稿第 ${from + 1}-${end} 字`,
-          data: `${lastDraft.content.slice(from, end)}${more}`,
+          data: `${content.slice(from, end)}${more}`,
           // 草稿是没入书的正文：只回给导演核对，工具卡详情换成说明
-          card: `导演在核对写手交的草稿（第 ${from + 1}-${end} 字，共 ${total} 字）。正文不入聊天，定稿入书后在成品卡里看全文。`
+          card: `导演在核对直写的草稿（第 ${from + 1}-${end} 字，共 ${total} 字）。正文不入聊天，定稿入书后在成品卡里看全文。`
         }
       }
       case 'commit_chapter': {
-        if (!lastDraft) {
+        if (!draft) {
           return {
             ok: false,
             summary: '没有可入书的草稿',
-            data: '先 write_chapter_draft 再 commit_chapter'
+            data: '先 write_chapter_draft 开写、submit_draft 交正文，再 commit_chapter'
+          }
+        }
+        if (draft.kind === 'rewrite') {
+          return {
+            ok: false,
+            summary: '重写中的草稿不走入书',
+            data: '整章重写会在 submit_draft {done:true} 自检通过后自动替换进原章，不需要 commit_chapter。'
+          }
+        }
+        if (!draft.gate.content().trim()) {
+          return {
+            ok: false,
+            summary: '还没有正文',
+            data: '先 submit_draft 交正文再 commit_chapter'
+          }
+        }
+        // 导演交的本章纪要：30–2000 字，同 revise_chapter 的 summary 语义；没有它前情梗概就缺这一章的素材
+        const summaryIn = typeof input.summary === 'string' ? input.summary.trim() : ''
+        if (summaryIn && (summaryIn.length < SUMMARY_MIN || summaryIn.length > SUMMARY_MAX)) {
+          return {
+            ok: false,
+            summary: '纪要无效',
+            data: `summary 要 ${SUMMARY_MIN}–${SUMMARY_MAX} 字（现在是 ${summaryIn.length} 字）：按本章正文写纪要——关键事件、人物状态或关系的变化、伏笔、结尾停在什么局面。这次没有入书，修正后重发。`
           }
         }
         const b = store.getBook(bookId) ?? book
         const line = store.activeLine(b)
         if (!line) return { ok: false, summary: '没有激活线', data: '当前书没有激活线' }
         const prev = store.previousChapter(line.id)
-        const clean = stripHtmlComments(lastDraft.content)
-        // 章题可在这里改定：给了且不是占位话才覆盖，否则沿用草稿章题
+        const clean = stripHtmlComments(draft.gate.content())
+        // 章题可在这里改定：给了且不是占位话才覆盖，否则沿用开写时的章题（都没有按「未命名」入书）
         const wanted = cleanChapterTitle(input.title)
         const override = wanted && !isPlaceholderTitle(wanted) ? wanted : ''
-        const title = override || lastDraft.title
+        const title = override || draft.title || '未命名'
         // 章节指引的种子：作者交代（已批准的计划 / 倾向）+ 作者提前登记的要求 + 这次的任务简报。
         // 登记的要求取此刻槽里的最新值而不是开跑时的快照——写章途中导演还可能往槽里追加，入书后槽就清空了，
         // 用快照会把后登记的那部分丢掉。章行的 meta 不再写 brief / direction（全仓没有读者），留 '{}'
@@ -1297,29 +1407,38 @@ ${rows}
           guide: chapterGuideSeed({
             author: opts.chapterPlan || opts.chapterDirection,
             registered: store.getLine(line.id)?.nextGuide ?? '',
-            brief: lastDraft.brief
+            brief: draft.brief
           }),
           meta: {}
         })
-        // 纪要缺省用写手回执里的
-        const summary = String(input.summary ?? '').trim() || lastDraft.receipt.summary
-        if (summary) store.updateChapterSummary(chapter.id, summary)
+        if (summaryIn) store.updateChapterSummary(chapter.id, summaryIn)
         chaptersCommitted++
-        lastDraft = null
-        opts.onChapterCommitted?.(chapter, { summary })
+        // 自检报告（没跑过或改过后没复检会现跑）：major 提出来，入书与否由导演决定
+        const report = draft.gate.finalReport()
+        const majors = report.issues.filter((i) => i.level === 'major').length
+        // 直写收工：进度条收起
+        opts.onProgress?.(null)
+        draft = null
+        opts.onChapterCommitted?.(chapter, { summary: summaryIn })
         // 「第 N 章」按本线有效章序列的位置计（分叉线里章序号从 1 重排，orderNo 不可比）；
         // 带上章节 id：沉淀时 save_card / save_foreshadow 的证据要指向这一章
         const position = store.effectiveChapters(line.id).length
         const titleNote =
           wanted && !override
-            ? `你传的章题「${wanted.slice(0, 30)}」是占位说法，没采用，沿用草稿章题《${title}》。`
+            ? `你传的章题「${wanted.slice(0, 30)}」是占位说法，没采用，沿用开写时的章题《${title}》。`
             : title === '未命名'
               ? '章题还没有，这一章按「未命名」入书了。'
               : ''
+        const lintWarn = majors
+          ? `注意：本章自检有 ${majors} 处 major（${lintNote(report)}），按你的判断入书了。`
+          : ''
+        const summaryNote = summaryIn
+          ? '纪要已记录。'
+          : '本章没交纪要：前情梗概里不会有这一章的素材，要补可用 revise_chapter 只传 summary。'
         return {
           ok: true,
           summary: `《${chapter.title}》已入书`,
-          data: `已入书：第 ${position} 章《${chapter.title}》（${chapter.wordCount} 字，id=${chapter.id}）。${titleNote}纪要已记录。继续沉淀（save_card/patch_character_state/save_foreshadow；save_card 与 save_foreshadow 必须带 evidence 原句），完成后 finish。`
+          data: `已入书：第 ${position} 章《${chapter.title}》（${chapter.wordCount} 字，id=${chapter.id}）。${titleNote}${lintWarn}${summaryNote}继续沉淀（save_card/patch_character_state/save_foreshadow；save_card 与 save_foreshadow 必须带 evidence 原句），完成后 finish。`
         }
       }
       case 'revise_chapter': {
@@ -1353,7 +1472,7 @@ ${rows}
             return {
               ok: false,
               summary: '章题不能用',
-              data: '新章题不能用（空、占位话如「未定 / 由写手拟题」，或超过 24 字）。给一个真正的章题，或去掉 title 只改正文。'
+              data: '新章题不能用（空、占位话如「未定 / 由你自己拟题」，或超过 24 字）。给一个真正的章题，或去掉 title 只改正文。'
             }
           }
           if (want !== chapter.title) {
@@ -1376,16 +1495,9 @@ ${rows}
           else noteRevisedChapter(chapterId, { summaryFresh: true })
         }
         /**
-         * 改稿后的后台刷新：纪要重写 + 梗概合并、事件时间线重抽（fire-and-forget，失败只记日志）；jobs 层注入了去抖就交给它。
-         * summaryFresh = 导演交了新纪要：后台只并入、不重写
+         * 改稿后的后台刷新走外层的 noteRevised（纪要重写 + 梗概合并、事件时间线重抽，fire-and-forget）；
+         * jobs 层注入了去抖就交给它。summaryFresh = 导演交了新纪要：后台只并入、不重写
          */
-        const noteRevised = (summaryFresh: boolean): void => {
-          if (opts.onChapterRevised) opts.onChapterRevised(chapterId, { summaryFresh })
-          else {
-            noteRevisedChapter(chapterId, { summaryFresh })
-            noteRevisedForArchive(chapterId)
-          }
-        }
         /** 回执里关于纪要 / 梗概的那一句：交了 summary 就说明已落库；没交提醒后台会重写、被推翻的旧说法要自己清 */
         const summaryNote = summaryGiven
           ? '纪要已按你交的落库（后台不再重写），前情梗概会在后台按它更正；这次改稿推翻了哪些旧说法，用 patch_recap 把前情梗概里的对应条目改掉或删掉。'
@@ -1396,7 +1508,7 @@ ${rows}
           throwIfAborted()
           store.replaceChapterContent(chapterId, clean)
           if (summaryGiven) store.updateChapterSummary(chapterId, summaryText)
-          noteRevised(summaryGiven)
+          noteRevised(chapterId, summaryGiven)
           const missed = applied.total - applied.applied
           return {
             ok: true,
@@ -1480,40 +1592,50 @@ ${rows}
         if (brief) {
           const tooLong = briefTooLong(brief)
           if (tooLong) return { ok: false, summary: '重写要求不合格', data: tooLong }
-          // 重写不查字数（加长/缩短都是常见的改稿要求），写手看着原章改；这一章的章节指引（当初的设计 + 之后追加的要求）一并带上
-          sayDispatch(opts, name, `重写《${chapter.title}》`, brief)
-          const writer = createWriter({
-            book: b,
-            lineId: chapter.lineId,
-            brief,
-            guide: chapter.guide,
-            original: chapter,
-            targetWords: 0,
-            signal,
-            onProgress: opts.onProgress
-          })
-          const child = await runWriter(writer, subHost)
-          const outcome = writer.session.settle(child.text)
-          if (!outcome.ok) {
+          if (draft) {
             return {
               ok: false,
-              summary: '重写没有完成',
-              data: outcome.data,
-              card: '写手没有交出重写后的正文，原章保持不变。'
+              summary: '已有一稿在写',
+              data: '当前已有一章在直写中（write_chapter_draft 开写的新章或上一次整章重写）。先把它写完入书 / 替换完，再发起新的重写。'
             }
           }
-          const clean = stripHtmlComments(outcome.content)
-          throwIfAborted()
-          store.replaceChapterContent(chapterId, clean)
-          if (summaryGiven) store.updateChapterSummary(chapterId, summaryText)
-          noteRevised(summaryGiven)
+          // 进入导演直写态（不再派写手，DECISIONS §21）：重写不查字数（加长/缩短都是常见的改稿要求），
+          // 自检放行后自动替换进原章；这一章的章节指引（当初的设计 + 之后追加的要求）随回执注入
+          sayDispatch(opts, name, `重写《${chapter.title}》`, brief)
+          const gate = createDraftGate({
+            book: b,
+            lineId: chapter.lineId,
+            chapterId,
+            targetWords: 0,
+            signal,
+            onProgress: (chars) => opts.onProgress?.({ phase: 'revise', chars })
+          })
+          draft = {
+            kind: 'rewrite',
+            gate,
+            chapterId,
+            chapterTitle: chapter.title,
+            originalWords: chapter.wordCount,
+            instructionBrief: briefOf(instruction),
+            summaryGiven,
+            summaryText,
+            renameSuffix
+          }
+          // free（chat）模式没有直写工具：补进工具清单（下一轮请求起生效）
+          ensureDirectTools()
+          opts.onProgress?.({ phase: 'revise', chars: 0 })
+          const guide = (chapter.guide ?? '').trim()
           return {
             ok: true,
-            summary: `重写《${chapter.title}》`,
-            data: `《${chapter.title}》已按「${briefOf(instruction)}」整章重写并替换（${outcome.report.wordCount} 字，原章 ${chapter.wordCount} 字），${summaryNote}lint：${lintNote(outcome.report)}${renameSuffix}`,
-            card: `整章重写完成：现在 ${outcome.report.wordCount} 字（原章 ${chapter.wordCount} 字），${
-              summaryGiven ? '本章纪要已按你交的落库' : '本章纪要与前情梗概会在后台按新正文刷新'
-            }。\n${outcome.card}`
+            summary: `开始重写《${chapter.title}》`,
+            data: [
+              `进入整章重写：按修改要求把《${chapter.title}》整章重写。用 submit_draft 分段交重写后的全章（交的是全章，不是只交改动处；不查字数，长短按修改要求来）；交完传 done:true 自检，通过后系统自动替换进原章。`,
+              guide
+                ? `## 本章指引（本章当初的设计；与上面的修改要求冲突时以修改要求为准）\n${clipGuide(guide, GUIDE_CLIP)}`
+                : ''
+            ]
+              .filter(Boolean)
+              .join('\n\n')
           }
         }
         // 三条路径里的最后一条：只给 instruction 时由模型出改稿方案兜底
@@ -1580,6 +1702,11 @@ ${rows}
 
 function briefOf(s: string): string {
   return s.length > 40 ? `${s.slice(0, 40)}…` : s
+}
+
+/** 去空白后的字数（正文 / 纯文本兜底的「够不够一章」按这个口径） */
+function nonspaceLen(s: string): number {
+  return s.replace(/\s/g, '').length
 }
 
 /** 改章自检的一句话结论（只报告不入闸，问题大由作者再发指令） */

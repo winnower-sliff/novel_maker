@@ -249,7 +249,7 @@ function findingsOf(outcome: ConsolidationOutcome): AgentReport['findings'] {
       dimension: '文风画像',
       level: 'good',
       quote: '',
-      comment: `已按 ${outcome.style.stats.chapters} 章正文刷新（系统整理，供写手与审读参照，不覆盖你的文风设置）：${statsLine(
+      comment: `已按 ${outcome.style.stats.chapters} 章正文刷新（系统整理，供写作与审读参照，不覆盖你的文风设置）：${statsLine(
         outcome.style.stats
       )}${outcome.style.points.length ? `；要点 ${outcome.style.points.length} 条` : ''}`
     })

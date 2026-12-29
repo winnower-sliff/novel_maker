@@ -1136,7 +1136,7 @@ export function deleteRunningMemory(lineId: string): void {
 
 // ── events / character_knowledge / archive_marks（全书档案：事件时间线与人物已知清单） ──
 
-/** 每个人物的已知清单上限：超出丢最旧（清单是给写手看的参考，不是流水账） */
+/** 每个人物的已知清单上限：超出丢最旧（清单是给写作看的参考，不是流水账） */
 export const KNOWLEDGE_CAP = 30
 
 function inPlaceholders(n: number): string {

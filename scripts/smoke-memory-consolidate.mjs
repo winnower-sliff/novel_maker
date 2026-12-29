@@ -5,7 +5,7 @@
 //   ② 巩固任务：不一致只建议不改设定卡 / 人物状态 / 伏笔；提炼新卡带原句、同题不重复、超限截断；
 //      挂在审计上：原审计报告照常出、巩固结果并进去；巩固失败审计照样 done
 //   ③ 前情梗概整份重建：成功换新、失败 / 不合格 / 过于简略保留旧的
-//   ④ 文风画像：确定性统计口径手算对照、要点原句核对、写手提示附「本书既有文风」且排在作者设置之后、没正文不附
+//   ④ 文风画像：确定性统计口径手算对照、要点原句核对、导演系统提示附「本书既有文风」且排在作者设置之后、没正文不附
 //   ⑤ 审读「风格」一节：引句逐条核对、确定性指标（字数偏离 / 高频口癖）、模型失败只剩指标、只建议不改稿
 // （纪要对照原文校对于 2026-12-03 裁撤，原 ② 整节删除，见 DECISIONS §20。）
 // 须先 npm run build（冒烟打的是 dist）。
@@ -276,7 +276,7 @@ try {
   await archive.eventExtractionSettled()
   const runningBefore = store.getRunningMemory(main)
   ok('先有一份合并出来的前情梗概', !!runningBefore && runningBefore.content.includes('合并第1版'))
-  // 纪要没人再改：第 3 章的纪要保持写手交的原样，后面 ③ 的重建材料里应原样出现
+  // 纪要没人再改：第 3 章的纪要保持入书时交的原样，后面 ③ 的重建材料里应原样出现
   ok('裁撤校对后纪要无人再动', store.getChapter('old-ch3').summary === '灰袍人现身，站着不肯。')
   // 校对裁撤后这段不再有后台补校；第四章仍要入书——后面巩固 / 画像 / 重建的章数都按 5 章算
   addChapter(main, '第四章', '港口的灯笼一盏一盏灭了。', '灯笼灭了。')
@@ -524,7 +524,7 @@ try {
 
   // ── ⑤ 文风画像 ────────────────────────────────────────────────────────────
   const sp = await import(url('director/styleProfile.js'))
-  const { buildWriterPrompt } = await import(url('agent/writer.js'))
+  const { agentSystem } = await import(url('agent/loop.js'))
   {
     const t1 =
       '灯塔立在防波堤的尽头，灯早就熄了。\n\n「船在后面的水湾，涨潮前能走。」他没抬头，只把下巴朝海面一扬。'
@@ -577,18 +577,14 @@ try {
         store.getStyleProfile(empty.id) === null
     )
     ok(
-      '写手提示里没有「本书既有文风」',
-      !buildWriterPrompt({
-        book: store.getBook(empty.id),
-        lineId: empty.activeLineId,
-        brief: 'x'.repeat(80)
-      }).system.includes('本书既有文风')
+      '导演系统提示里没有「本书既有文风」',
+      !agentSystem(store.getBook(empty.id), empty.activeLineId, 'chapter').includes('本书既有文风')
     )
   }
   {
     const brief = '林岸夜探南屿码头，看悬赏画像。'
-    const prompt = buildWriterPrompt({ book: store.getBook('old-book'), lineId: main, brief })
-    const sys = prompt.system
+    void brief
+    const sys = agentSystem(store.getBook('old-book'), main, 'chapter')
     const profile = store.getStyleProfile('old-book')
     ok(
       '巩固刷出的画像落了库（统计 + 过了核对的要点）',
@@ -598,16 +594,16 @@ try {
         profile.points[0].text === '短句为主。'
     )
     ok(
-      '写手系统提示附「本书既有文风（系统整理，供参照）」：排在作者文风设置之后、目标字数与记忆简报之前',
+      '导演系统提示附「本书既有文风（系统整理，供参照）」：排在文风设置之后、工具纪律与记忆简报之前',
       sys.includes('## 本书既有文风（系统整理，供参照；与上面的文风设置冲突时以作者设置为准）') &&
         sys.indexOf('## 本书既有文风') > sys.indexOf('## 文风') &&
-        sys.indexOf('## 本书既有文风') < sys.indexOf('## 本章目标字数') &&
+        sys.indexOf('## 本书既有文风') < sys.indexOf('## 工具纪律') &&
         sys.indexOf('## 本书既有文风') < sys.indexOf('## 记忆简报') &&
         sys.includes(`平均句长 ${profile.stats.avgSentence} 字`) &&
         sys.includes(`- 短句为主。「${profile.points[0].evidence}」`)
     )
     store.updateBook('old-book', { styleSample: '短句。短句。雾很重。', styleNotes: '冷硬' })
-    const sys2 = buildWriterPrompt({ book: store.getBook('old-book'), lineId: main, brief }).system
+    const sys2 = agentSystem(store.getBook('old-book'), main, 'chapter')
     ok(
       '作者的文风范例与要点在前、画像在后（不覆盖作者设置）',
       sys2.indexOf('## 文风范例') < sys2.indexOf('## 本书既有文风') &&

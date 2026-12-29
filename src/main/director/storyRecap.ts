@@ -625,7 +625,7 @@ function rebuildSummaries(chapters: ChapterAt[]): string {
   return lines.filter((_, i) => keep[i]).join('\n')
 }
 
-/** 事件时间线：从最新的事件往回装，装到上限为止（最近的留给写手最有用） */
+/** 事件时间线：从最新的事件往回装，装到上限为止（最近的留给写作最有用） */
 function rebuildTimeline(chapters: ChapterAt[]): string {
   const recent = chapters.slice(-REBUILD_RECENT)
   const pos = new Map(recent.map((c) => [c.id, c.pos]))

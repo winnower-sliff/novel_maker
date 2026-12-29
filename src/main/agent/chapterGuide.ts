@@ -1,14 +1,14 @@
 /**
  * 章节指引（DECISIONS §20）：每章一份「写给这一章的要求」——写作前定下的设计与改稿前追加的要求。
- * 作者的原话：「写章后期更新修改时会忘掉很多很久之前设计的本章设计」——写手写到几十章之后只看得到前情梗概，
+ * 作者的原话：「写章后期更新修改时会忘掉很多很久之前设计的本章设计」——直写到几十章之后只看得到前情梗概，
  * 当初为某一章定下的设计早就被压没了；指引跟着章行走，写这一章、改这一章时都带在身边。
  * 这里只有上限与纯函数：存储是 chapters.guide / lines.next_guide，读写入口是 tools.ts 的 update_chapter_guide，
- * 入书种子在 loop.ts 的 commit_chapter，给写手的注入在 writer.ts。
+ * 入书种子在 loop.ts 的 commit_chapter，注入随 write_chapter_draft / revise_chapter 的回执（loop.ts）。
  */
 
 /** 单次输入与存库上限（字） */
 export const GUIDE_MAX = 8000
-/** 回给模型 / 注入写手时的上限（字） */
+/** 回给模型 / 注入开写与整章重写回执时的上限（字） */
 export const GUIDE_CLIP = 3000
 
 export function clipGuide(text: string, max: number = GUIDE_CLIP): string {

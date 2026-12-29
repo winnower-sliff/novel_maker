@@ -34,7 +34,7 @@ export const TOOL_LABEL: Record<string, string> = {
   delete_character: '删人物',
   delete_foreshadow: '删伏笔',
   delete_last_chapter: '删末章',
-  write_chapter_draft: '派写手',
+  write_chapter_draft: '开写',
   read_last_draft: '读草稿',
   submit_draft: '交稿',
   revise_draft: '改草稿',
