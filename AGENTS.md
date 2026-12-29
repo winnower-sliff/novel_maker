@@ -1,6 +1,6 @@
 # novel_maker 项目须知
 
-> v2 现状版，只写现在仍然成立的事实。演进过程与「当时为什么这么做」见 `docs/v2/HISTORY.md`；v1（Electron 版，代码在 tag `archive/v1`）的架构与踩坑见 `docs/v1/LEGACY.md`。
+> v2 现状版，只写现在仍然成立的事实。演进过程与「当时为什么这么做」见 `docs/v2/HISTORY.md`；v1（Electron 版，代码在分支 `archive/v1-electron`，tag `v1-final`）的架构与踩坑见 `docs/v1/LEGACY.md`。
 
 ## 任务交接纪律（新会话先读）
 
@@ -56,9 +56,7 @@
   events / character_knowledge / archive_marks（阶段二的全书档案）。
   `SCHEMA_VERSION`（`PRAGMA user_version`，现为 7）——改表结构或 migrate 时 +1，老库升级前自动留快照。
   `characters.aliases`（人物别称，JSON 数组，v4 加的列）由 `appendCharacterAliases` 只增不删地追加，别称是正文怎么叫这个人的检索线索、不是人物的所知。
-  v5（阶段三）加的列：`archive_marks.summary_hash` / `summary_prev`（曾是纪要校对的指纹与旧纪要留痕；校对 2026-12-03 裁撤后是**死列**，不再读写）、`books.style_profile`（文风画像 JSON，'' = 还没有）。
-  v6 加的列：`chapter_versions.title` / `summary`（v6 的迁移仍在、老库照旧升级；但 2026-12-02 作者决定去掉整套改稿留底——不再写 `chapter_versions`、不再提供列出 / 恢复通道，表成死表，清不清等作者对 12-01 几章的决定）。
-  v7 加的列：`chapters.guide`（章节指引，'' = 还没有；随章行走，各线共享祖先章的指引）与 `lines.next_guide`（下一章要求槽，各线各自一个；入书时并进那一章的指引后清空）。
+  死列 / 死表（迁移仍在、老库照旧升级，但不再读写）：`archive_marks.summary_hash` / `summary_prev`（纪要校对 2026-12-03 裁撤后遗留）、`chapter_versions` 整表（2026-12-02 作者决定去掉整套改稿留底，不再写入、无列出 / 恢复通道）。在用的新列：`books.style_profile`（文风画像 JSON，'' = 还没有）、`chapters.guide`（章节指引，'' = 还没有；随章行走，各线共享祖先章的指引）与 `lines.next_guide`（下一章要求槽，各线各自一个；入书时并进那一章的指引后清空）。
   全文索引 `search_fts`（FTS5 虚表，只有章节正文段落）**不在 SCHEMA 里**：由 `searchIndex.ts` 第一次用到时探测着建，本机 SQLite 不带 FTS5 也不影响开库。
 - **分叉树**：每本书一条激活线，可从任意章之后开新线；不分卷、不合并、无状态机、无真删除（一切重来 = 分叉）。
   - `effectiveChapters(lineId)` = 分叉点章所在线的有效章里到它为止（含）的前缀 + 本线章节按序拼接，是分叉树的核心读操作——**按位置截取**，分叉点章可以是直接父线的章，也可以是更早祖先线继承下来的章。
@@ -79,7 +77,7 @@
   送达点（`agent/loop.ts` 的 `deliver()`，`LoopOpts.takeInjection / onInjected / onUnlocked`）：上一轮工具**全部**执行完之后、下一次模型调用之前（每轮顶部）+ 三处收尾返回前（finish 收工 / 纯文本终轮 / 抗议收尾）再查一次，有就接着跑、绝不丢（finish 后被插话救活的，先把上一轮收尾话补给作者再接着干）；多工具同轮的 tool_result 必须连续，插话不插在工具中间；到达时轮次预算放宽到 `turn + 8`；插话原文并入 task 消息（压缩不丢）。写手在跑时插话等写手交稿后才到导演（不深入写手层，由导演决定重派还是改稿）。
   只读任务收到写作模式的插话即**解锁**（循环内 `readOnly=false`、系统提示每轮重建自然去掉只读一节、`payload.readOnly` 清空、`onUnlocked`），导演拿着自己刚给的建议直接动手；写作任务收到只读插话**不降级**（只回一句「这句只回答、不因这句发起新改动」的说明，闸门只松不紧）。
 - **聊天时间轴**：`messages` 表是单一事实源，`meta.kind` = action（用户动作）/ chat（导演白话）/ thinking（思考）/ tool（工具卡）/ job（节点卡）。事件四个：
-  `job:update`、`job:progress`（写手已写字数，同一份落 `job.payload.progress`；`null` = 写手收工、收起进度）、`job:delta`（白话与思考的流式增量，带累计长度 total）、`message:append`（工具卡也走它——原来的 `job:activity` 事件手机端只写不读，2026-12-02 连 `tickerStore.acts` 一起删了）。
+  `job:update`、`job:progress`（写手已写字数，同一份落 `job.payload.progress`；`null` = 写手收工、收起进度）、`job:delta`（白话与思考的流式增量，带累计长度 total）、`message:append`（工具卡也走它）。
   **正文、改章等一切生成内容不进聊天流**——agent 一律调工具产出，聊天里只有对话、思考、工具卡和成品卡（入书卡）；没入书的草稿连工具卡详情里也不出现（工具用 `ToolResult.card` 把详情换成给作者看的说明）。
   流式内容周期落进 job 的 `payload.answer` / `payload.draftText`，服务端是唯一真相源。
 - **写章**（走向卡已废除，用户决策：聊天驱动、agent 自主定走向；正文由主智能体派写作子智能体写，见 DECISIONS §15）：`job:startWrite [bookId, hint?]` → 若书开了 `planMode`，先出本章计划书并停在 `waiting_user`（step = `plan`），
@@ -135,9 +133,7 @@
   钩子：入书（`jobs.onChapterCommitted`）、`get_write_context` / `delete_last_chapter` 后补建、改稿后重抽——agent 改稿（`revise_chapter`）的刷新经 `LoopOpts.onChapterRevised(id, { summaryFresh })` 交给 jobs 层**去抖**：一个任务里同一章改几次，只在任务结束（含取消、失败，`finally` 里 flush）时 `noteRevisedForArchive` + `noteRevisedChapter(id, { summaryFresh })` 各一次（纪要是否由导演交了按最后一次算），纪要重写 / 梗概合并 / 校对随之一遍（2026-12-01 实锤：第 7 章在一个聊天任务里被改 5 次、重抽 5 遍）；`job:startRevise` 一任务一改，照旧立即刷新（不传 summaryFresh）；直接调 `runAgentLoop` 不传回调也是立即刷新。删末章时它的事件 / 所知 / 抽取记录随章级联删除。
   同一章被多条线共享时，同名人物在各线的副本各记一份所知。
 - **巩固任务与文风（长期记忆阶段三）**——作者保留最终决定权：任何情况下不自动改正文，设定卡 / 人物状态 / 伏笔的不一致只作为建议，系统整理的内容一律标「以正文为准」，不新增确认步骤。
-  （纪要对照原文校对曾是这一阶段的一环，**2026-12-03 整套裁撤**（`director/consolidate.ts` 已删）：线上产出一直是破坏性的——整句指认被换成正文碎片「…安葬。推车。途中…」或整句删成「（删除）」，纪要改残；
-  导演已能自己交纪要（`revise_chapter` 的 `summary`，§19），校对只剩挑错字的小价值，却多一条后台循环 + 每章一次模型调用。`archive_marks.summary_hash` / `summary_prev` 两列留在表里不再读写，`store` 的 `unproofreadChapters` / `markSummaryProofread` / `applySummaryProofread` 与 `evidence.phraseInText` 一并拆除；
-  纪要里正文没有的用词交给导演：改稿顺手交 `summary`，或 `patch_recap` 直接改梗概。）
+  （纪要对照原文校对已于 2026-12-03 整套裁撤：线上产出一直是破坏性的——整句指认被换成正文碎片或整句删成「（删除）」，纪要改残；导演已能自己交纪要（`revise_chapter` 的 `summary`）或用 `patch_recap` 直接改梗概，校对只剩挑错字的小价值却多一条后台循环。`director/consolidate.ts`、`store` 的三个 proofread 函数与 `evidence.phraseInText` 已删，`archive_marks.summary_hash` / `summary_prev` 成死列——见上「数据层」。）
   - **巩固任务**（`director/consolidation.ts`）：每个审计任务（含手动「跑一次全书审计」）出完原报告后另调 utility 槽（身份行「你是设定巩固员」）——
     对照最近 4 章原文与事件时间线复核设定卡 / 人物状态 / 伏笔，不一致进报告的「设定卡复核 / 人物状态复核 / 伏笔复核」发现（只是建议）；
     把正文里立住、设定里没有的事实提炼成新卡（非钉选、`tags` 标「系统整理」、`data` 附整理说明 / 依据原句 / 出处；依据原句核对、与现有卡同题（去空白标点比）不重复、每次至多 5 张）。
@@ -186,7 +182,7 @@
 ### 手机端（`mobile/`）
 
 - 页面：Connect / Shelf / Onboard / BookWorkspace（写作·阅读·设定·线）/ Read / Cards / Lines / Settings，写作页拆在 `pages/write/`。连接地址在 `lib/conn.ts`（`DEFAULT_BASE_URL` = Tailscale IP:3910，连接页可改）。
-- **写作页只有对话**（2026-12-02 用户决策「这些快捷键全都删掉不需要这些功能，让ai想干嘛干嘛就行了」）：没有任何任务触发快捷入口——「写下一章 / 审读 / 全书审计」早已全对话化，入书卡上固定的改章钮（更狠 / 更柔 / 加长 / 缩短 / 重写）与自由输入框这次删掉；开章、审读、审计都经聊天委托给导演（`propose_chapter` 等意图工具）。入书卡上模型给的建议钮（`recap.quickActions`）与阅读页章末改章条（`QuickActionsBar`）已删（2026-12-02 用户决策）——它们点了会直接发起改章任务、不经聊天、只读开关管不到；删掉后改章只剩聊天委托导演一条路。服务端 `job:startWrite` 等通道不动。
+- **写作页只有对话**（2026-12-02 用户决策）：没有任何任务触发快捷入口，开章、审读、审计都经聊天委托导演（`propose_chapter` 等意图工具）；入书卡的固定改章钮与自由输入框、模型给的建议钮（`recap.quickActions`）、阅读页章末改章条（`QuickActionsBar`）均已删——一键改章不经聊天、只读开关管不到。服务端 `job:startWrite` 等通道不动。
 - **只读开关**（`lib/readonlyStore.ts` + `InputBar` 左侧的「只读」钮）：开着实心高亮（`aria-pressed`），发送时带 `readOnly:true`，输入框占位「随便问，不会改动任何内容」；手机本地记住（走 `lib/persist.ts`：APK 原生 Preferences / 浏览器 localStorage——不用 zustand 的 persist 中间件，它只写 localStorage，WebView 重启会丢），不按书存；只跟下一条消息走，不动在跑的任务。有可插的在跑任务时输入框占位改「（会插进当前任务）」（`Write.tsx` 用 `isInjectableJob(active)` 算、传给 `InputBar`），插话的作者气泡下方多一行状态（`MessageRow` 看 `meta.injected` 与 `meta.deliveredAt`）：「等导演手头这轮做完」→ 送达后「导演已看到」；任务结束都没送到则「没赶上，这句没被处理」。
 - `lib/bridge.ts`：`buildApi(transport)` 跑在 fetch + 单例 `EventSource('/api/events')` 上；invoke 带 30s 超时；SSE 断成 CLOSED 后手动退避重建并派发 `nm-sse-reconnect`。
 - 数据层 = TanStack Query（`lib/queries.ts`，写后按 key 失效）；UI 态 = zustand（`uiStore`、`tickerStore`、`conn`）。query 结果按可空处理（`.data?.x`）。
@@ -219,13 +215,9 @@
     后台记忆调用（前情梗概合并 / 改稿后重写章纪要 / 整份重建，身份行在 `director/storyRecap.ts`；章后抽事件时间线「你是全书档案维护员」、已知清单补问「你是人物所知记录员」，身份行都在 `director/archive.ts`；巩固「你是设定巩固员」在 `director/consolidation.ts`；文风画像「你是文风画像师」与审读风格节「你是文风审读员」在 `director/styleProfile.ts`）与主链路并发到达、顺序不定，走桩的**旁路应答**（按系统提示的身份行识别，不吃队列）；新增后台模型调用照此办理，不要去关功能迁就队列——三个桩（`smoke-m3-stub` / `smoke-writer-subagent` / `smoke-memory`）要一起加，漏一个就会吃掉别的队列。
     子智能体的调用与主循环嵌套到达，同样按 system 身份行路由到**独立队列**（`WRITER_QUEUE` / `RESEARCH_QUEUE`，不吃主队列；身份行「你是写作子智能体」在 `agent/writer.ts`、「你是只读调查员」在 `agent/loop.ts`）。写章队列里没有正文响应：交稿、退回、回改、回执都在写手队列里。
   - `smoke-memory.mjs` 不起 dist 服务：直接调 dist 模块，模型请求打到脚本内的桩（端口 3980），合并是否落库靠 `storyRecapSettled()` 等待。
-  - `smoke-memory-archive.mjs`（全书档案，桩端口 3978）同样直调 dist 模块：v2 旧库迁到最新后旧数据一行不少、v3 库带着档案数据升到最新一行不少、事件抽取与原句校验（丢弃的逐条进日志）、已知清单上限与补问（最多一次、仍为空只记日志）、别称落库与核对 / 按本名查到用别称写的段并标注 / 相关前情认得出别称 / 摘句必须关键词共现 / 分叉带走、检索命中带章号与出处 / 短词兜底 / 只在纪要命中的标注、改稿重抽与索引同步、删末章、分叉线章号与所知继承、抽取失败冷却；
-    二轮修正：事件被丢时连带丢的「得知」留痕并触发补问（已知清单有内容也补问、与已记的同一件事不重复落事件）、别称残词被拒并留痕、「无」不留痕、出场人物没报称呼时补问顺带问出并落库（人人都报上时补问不带称呼段）、两处提示词的必答措辞与方向正反例；
-    三轮修正：正文有报名字迹象而已知里只有别的类型时补问一次并救回「X得知Y名叫Z」（任务点名只补姓名 / 身份类、带正反例）、没有迹象 / 已有姓名类所知 / 没人出场时不补问、补问没补回只记日志；
-    收尾补丁：原句与正文有细微出入但共享 ≥ 12 字被救回且 evidence 是正文原样（两头标点修掉）、共享不足照旧丢弃留痕、自指「得知」（两种形态）在主抽取与补问路径都不记并留痕；抽取是否落库靠 `eventExtractionSettled()` 等待。
+  - `smoke-memory-archive.mjs`（全书档案，桩端口 3978）同样直调 dist 模块：v2 / v3 旧库迁到最新一行不少；事件抽取与原句校验（丢弃逐条留痕并触发「得知」补问——出场人物 ≥2 或有得知被丢必问、报名字迹象而无姓名类所知也补问，没有则不问；自指「得知」两种形态不记；补问最多一次，仍为空只记日志）、别称落库与核对（残词 / 泛指描述 / 不像称呼拒收，「无」不留痕；称呼必答，人人都报上时补问不带称呼段）、检索命中带章号与出处 / 按人名展开别称并标注 / 摘句必须关键词共现 / 短词兜底 / 只在纪要命中的标注、改稿重抽与索引同步、删末章级联、分叉线章号与所知继承、抽取失败冷却、原句与正文细微出入共享 ≥12 字救回且 evidence 是正文原样（不足照旧丢弃留痕）；抽取是否落库靠 `eventExtractionSettled()` 等待。
   - `smoke-memory-consolidate.mjs`（阶段三「巩固与风格」，桩端口 3972）同样直调 dist 模块（审计走 `jobs.startAudit`，在本进程内跑完）：v4 库升到 v7 一行不少（summary_hash / summary_prev 补成死列、guide / next_guide 就位）；
     巩固任务（不一致只建议、提炼卡带原句 / 同题不重复 / 超限截断、挂在审计上原报告照出、巩固全失败审计照样 done）、梗概重建成功与回退、文风画像统计口径手算对照与写手提示附文风、审读风格节。
-    （原「纪要对照原文校对」一节随校对裁撤删除——校对曾由 `summaryProofreadSettled()` 等待落库。）
   - `smoke-writer-subagent.mjs` 自带按身份行路由的桩（端口 3976）并订阅 SSE，覆盖交稿 / 退回 / 回执 / 超轮 / 取消 / 三条改稿路径，以及时间轴可见性（派写手卡带简报、写手的卡带累计字数、进度事件与 payload 落库、卡片详情不带正文）；
     占位章题（纯函数直接打 dist 断言判定规则；链路：导演传占位章题 → 派写手卡与交稿卡按「第 N 章」称呼、写手首条消息带拟题要求、`finish` 的 `title` 在 `input_schema.properties` 里、写手拟题入书；`commit_chapter` 传真章题覆盖 / 传占位不覆盖并说明；写手没拟按「未命名」；导演给了真章题用导演的）。
   - `smoke-robustness.mjs`（智能体健壮性，服务端口 3958、自带按身份行路由的桩 3959；服务输出接管后断言日志时间戳）：追问排除（误触「bba」的问句、等作者拍板的报告不被追问；真承诺追问一次、抗议后不再追）、没点名的改稿照常执行、改章题（`revise_chapter` 只带 `title` 纯改名、正文 / 纪要 / 字数不动、无效章题被拒、同名不重复）、章节引用（`read_chapter` / `revise_chapter` 的 chapterId 认「第N章」「last」「章题」，超范围明确拒绝）、工具参数（裸换行 / 内层引号被修复照常执行、`finish` 与调查员回执被截断取前缀收尾、同一工具连续截断要求拆分且输出预算翻倍）、写手自动复检（退回 → `revise_draft` → 复检通过直接 finish；空段提交直接复检）、同任务三次改稿只重抽 / 重写一次、任务失败也刷新一次、别称过滤与存量清理、v5 库升到 v7 迁移一行不少且升级前留快照。
@@ -256,14 +248,11 @@
     冒烟脚本原先靠 kill 后 sleep 300–800ms 再 exit 躲过，是个竞态——现在收尾后一律设 `process.exitCode` 自然退出。冒烟与部署脚本的子进程仍用 `stdio: 'inherit'`（输出直接透传）。
 14. **新增或改名 agent 工具**：同步 `mobile/src/pages/write/labels.ts` 的 `TOOL_LABEL` 中文名（缺失只显示裸英文名，不报错）。
 15. **版本号 tag 边界**：`version.mjs` 用 `git log <tag>..HEAD` 算增量，最新 tag 不在当前分支祖先链（从 main = v1 拉的 worktree、浅克隆）时会纳入无关提交而过度升版；tag 已存在时严格抛错，不会静默写坏 package.json。
-16. **开线坑**（2026-11-25 实锤，2026-12-29 消解）：`worktree_create` 曾默认从 main（v1）拉新 worktree，须先 `git reset --hard` 到 v2 线；分支重整后 main 即 v2 主线，`worktree_create` 从 main 拉即是正确基线，开线无需再 reset，直接 `npm ci`。
+16. **开线**：`worktree_create` 从 main 拉新 worktree——2026-12-29 分支重整后 main 即 v2 主线，拉出来就是正确基线，开线直接 `npm ci`（历史上 main 曾是 v1，须先 `git reset --hard` 到 v2 线，已随重整消解）。
 17. **Capacitor `PluginCall.getLong` / `getInt` 只认精确类型**：JS 传来的整数经 JSON 到原生是 `Integer`，`getLong` 只认 `Long`，类型不符一律返回默认值——APK 自更新的 versionCode 曾因此永远读成 0，所有版本都落到固定文件名、反复安装旧包（`-25 无法降级安装`）。原生取数值参数一律 `call.getData().opt(name)` 后按 `Number` 自己转；APK 交给系统安装器前先用 `getPackageArchiveInfo` 核对包内真实 versionCode。
 18. **DeepSeek 思考模式带工具的续轮必须回传 `reasoning_content`**：官方文档写明带 `tools` 的请求要把之前各轮 assistant 的思考链原样传回，否则 400。但线上实测：只要工具调用 id 是模型真实签发的，不回传也是 200，伪造 id 才 400——所以冒烟桩（自己编 `call_x` id、不校验消息体）测不出这个回归。`ChatMessage.reasoning` → `llmOpenai.ts` 转 `reasoning_content` → `loop.ts` 回灌 assistant 历史时挂上 `res.thinking`，改这条链只能靠真实 DeepSeek 验证；思考关闭时不带。
-
 19. **冒烟断言「模型看到了什么」只能查 tool_result（= 工具的 `data`）**：`summary` 与 `card` 只进作者的工具卡，不回给模型。拦截工具的失败提示（如「改稿未命中原文」「自检退回」）只写在 summary 里模型根本看不到——要模型照着改的话必须写进 data。
-
 20. **工具入参必须声明在 `input_schema.properties` 里**：写在 properties 外面（曾是 `commit_chapter` 的 `quickActions`，自 `b1b3a48` 起）是 JSON Schema 认不出的孤儿键，真实模型看不见这个参数、建议钮一直出不来；冒烟桩照样传参所以全绿。`smoke-memory.mjs` 有一条「工具入参不得越界」的断言兜底，新增拦截工具别再手滑。
-
 21. **FTS5 虚表不能写进 `db.ts` 的 SCHEMA**：本机 SQLite 若不带 FTS5，`db.exec(SCHEMA)` 会直接抛、整库打不开。`search_fts` 由 `searchIndex.ts` 探测着建（带不了就退回 LIKE + 内存打分），每次换库后重新探测。
     另外 `tsc` 报类型 / 语法错误时照样会吐 `dist`（没开 `noEmitOnError`）——build 报错后别拿 dist 跑冒烟，那可能是半新半旧的产物；冒烟前先看 build 的退出码。
 22. **别称常是本名的一部分（「三娘」⊂「柳三娘」）**：拿 `includes` 判断「查询 / 这段用了哪个称呼」会两头出错——查询写本名时别称被子串匹配吞掉、不展开；正文写本名的段被标成「以『三娘』称呼」。判断前先把同一人物更长的称呼遮掉（`search.ts` 的 `termAt`），只认露在外面的出现；只是判断「有没有提到这个人」则子串匹配就够。
@@ -271,7 +260,7 @@
 24. **队列式桩里纯文本回复就是终轮**：主循环只在「没有 tool_use」时才把文本当最终回答结束任务——给桩排了一条 `{text}` 之后又排 `finish`，那条 `finish` 会被下一个任务吃掉、队列整体错位（表象是后面某个任务「模型没调工具」）。文本回复后面不要再排 finish；写手 `finish` 的结果也不会出现在任何后续请求里（循环到它就结束），断言「回执已交」去看章的纪要，别去 tool_result 里找。
 25. **桩要回 HTTP 400 得回两次**：`llmOpenai.fetchSse` 遇到 400 会去掉 `stream_options` 再试一次（兼容老网关），只回一次的话第二次请求吃掉队列里的下一条、任务照样 done。冒烟里要让任务因模型调用失败而 failed，排两条 `{status: 400}`。
 26. **写手正文与目标字数差太多，`finish` 会被自检闸退回**：stub 的写手队列若到此为空，写手「说一句 `{}`」就结束——回执为空、纪要为空，后面「纪要非空」之类的断言全错。写章冒烟的 `targetWords` 要对准桩正文长度（lint：低于 60% 是 major）；两章用同一段正文还会被「接缝重复」拦下。
-27. **入书卡的建议钮是一键改章，不走聊天**（2026-12-02 已解决）：`recap.quickActions` 渲染成 `SuggestionChips`，点一下直接 `job.startRevise`（阅读页章末的 `QuickActionsBar` 同理）——只读开关只管聊天任务，管不到它们。曾试过「只读开着时不显示」（`931e59d`），最终 2026-12-02 作者决定两处都删掉（`quickActions` 参数与 `QUICK_ACTIONS` 常量一并去除），改章只剩聊天委托导演一条路。
+27. **一键改章入口会绕过只读开关**（2026-12-02 已解决）：曾有的入书卡建议钮 / 阅读页章末改章条点了直接 `job.startRevise`、不经聊天——已按作者决定删掉（`quickActions` 参数与 `QUICK_ACTIONS` 常量一并去除），改章只剩聊天委托导演一条路；再加速捷入口前先想这条。
 28. **测「消息落在模型调用进行中」要扣住模型应答**：用固定延时碰运气会飘。桩加 `holdLane`（扣住某条道的下一次应答）/ `release`，脚本 `waitParked` 后再发第二条消息。另外三处容易断言错：插话送达后最后一条 user 不再是任务原文（插话文本追加在 tool_result 之后），按任务原文过滤导演请求会失效——用 `seen.slice(from)` 按道取；派写手卡与交稿卡的 `tool` 都是 `write_chapter_draft`，数「派了几次」要认 `meta.brief`；后台记忆调用也落在桩的 main 道（按身份行旁路应答），断言导演的请求时要先排除它们。
 29. **打印配置前先按值脱敏**：`settings.json` 的 `apiKeys` 是对象（键 = provider 名、值才是密钥），按键名找 `key` 一个都匹配不上——2026-12-02 真实模型抽查的子代理因此把生产 DeepSeek 密钥明文打进了一次工具输出（留在子会话记录里，只能请作者轮换密钥）。抽查 / 冒烟脚本不打印 settings.json；非要打印时对整个对象递归处理「长度 ≥ 20 的字符串值一律换成 `***`」，派子代理做真实模型抽查时把这条写进指令，并要求它汇报「任何输出都不含密钥 / apiKeys」。
 
