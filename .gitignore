@@ -10,3 +10,5 @@ dev.log
 dist-mobile/
 NovelMaker.apk
 mobile-app/android/version.properties
+downloads/
+.tmp_xbookcn/
