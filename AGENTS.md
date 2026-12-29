@@ -198,7 +198,7 @@
 
 ### 部署、发布、门禁
 
-- **生产 server 跑的是主 checkout 的 `dist/main/index.js`**（`C:\Users\14270\.local\share\opencode\worktree\754ca1\v2-rebuild`，分支 feat/v2-rebuild）。**开发线（worktree）里绝不 `deploy` / `apk`**——会让生产寄生在待删的目录上，还会打 tag 推版本。开发线只靠冒烟验证，合并回主 checkout 后再部署。
+- **生产 server 跑的是主 checkout 的 `dist/main/index.js`**（`C:\Users\14270\.local\share\opencode\worktree\754ca1\v2-rebuild`，分支 main——2026-12-29 分支重整后主 checkout 即持 main）。**开发线（worktree）里绝不 `deploy` / `apk`**——会让生产寄生在待删的目录上，还会打 tag 推版本。开发线只靠冒烟验证，合并回主 checkout 后再部署。
 - **判断生产是否落后**：比对 `GET /api/health` 的 `build.sourceHash` 与 `node scripts/build-info.mjs --print`（指纹 = `src/main` + `src/shared` 全部 .ts 的内容哈希）。
   不要拿 health 的 version 跟 `package.json` 比——出包后才 bump 版本号，那个判据恒成立。
 - `npm run deploy`：有任务在跑时拒绝重启（`--force` 强行，任务会被标 failed）；`--if-stale` 指纹一致则不动；仅支持 Windows。
@@ -256,7 +256,7 @@
     冒烟脚本原先靠 kill 后 sleep 300–800ms 再 exit 躲过，是个竞态——现在收尾后一律设 `process.exitCode` 自然退出。冒烟与部署脚本的子进程仍用 `stdio: 'inherit'`（输出直接透传）。
 14. **新增或改名 agent 工具**：同步 `mobile/src/pages/write/labels.ts` 的 `TOOL_LABEL` 中文名（缺失只显示裸英文名，不报错）。
 15. **版本号 tag 边界**：`version.mjs` 用 `git log <tag>..HEAD` 算增量，最新 tag 不在当前分支祖先链（从 main = v1 拉的 worktree、浅克隆）时会纳入无关提交而过度升版；tag 已存在时严格抛错，不会静默写坏 package.json。
-16. **开线坑**：`worktree_create` 默认从 main（v1）拉新 worktree，不是 feat/v2-rebuild——开线后先 `git switch -c <branch> && git reset --hard feat/v2-rebuild`，再 `npm ci`。
+16. **开线坑**（2026-11-25 实锤，2026-12-29 消解）：`worktree_create` 曾默认从 main（v1）拉新 worktree，须先 `git reset --hard` 到 v2 线；分支重整后 main 即 v2 主线，`worktree_create` 从 main 拉即是正确基线，开线无需再 reset，直接 `npm ci`。
 17. **Capacitor `PluginCall.getLong` / `getInt` 只认精确类型**：JS 传来的整数经 JSON 到原生是 `Integer`，`getLong` 只认 `Long`，类型不符一律返回默认值——APK 自更新的 versionCode 曾因此永远读成 0，所有版本都落到固定文件名、反复安装旧包（`-25 无法降级安装`）。原生取数值参数一律 `call.getData().opt(name)` 后按 `Number` 自己转；APK 交给系统安装器前先用 `getPackageArchiveInfo` 核对包内真实 versionCode。
 18. **DeepSeek 思考模式带工具的续轮必须回传 `reasoning_content`**：官方文档写明带 `tools` 的请求要把之前各轮 assistant 的思考链原样传回，否则 400。但线上实测：只要工具调用 id 是模型真实签发的，不回传也是 200，伪造 id 才 400——所以冒烟桩（自己编 `call_x` id、不校验消息体）测不出这个回归。`ChatMessage.reasoning` → `llmOpenai.ts` 转 `reasoning_content` → `loop.ts` 回灌 assistant 历史时挂上 `res.thinking`，改这条链只能靠真实 DeepSeek 验证；思考关闭时不带。
 

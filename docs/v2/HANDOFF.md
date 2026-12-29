@@ -1,6 +1,10 @@
 # 任务交接板
 
-## 当前状态：空闲（2026-12-28 晚）
+## 当前状态：空闲（2026-12-29）
+
+- **分支重整完成**（用户明确授权 force push main）：`main` 已升为 v2 主线（`f6bb1e1`，原 feat/v2-rebuild 整线）；v1 终态归档为分支 `archive/v1-electron` + tag `v1-final`（checkout 在 `E:\MyProject\novel_maker`，顺带提交了那边遗留的 gitignore 补丁）；分支 `feat/v2-rebuild` 本地与远端已删；生产 worktree（本目录）改持 `main`；`docs/v2/REQUIREMENTS.md` 从 v1 checkout 的未跟踪区收编进 `docs/v2/`。生产服务全程未动（切换前后内容零差异）。注意：仓库里另有一个历史 tag `archive/v1` 指向分叉点 `0a83ded`，与分支 `archive/v1-electron` 不是一回事。
+
+## 上一状态（空闲，2026-12-28 晚）
 
 - 「人设卡工具改进」**已收线**（合并 `d960546`，开发线 `character-tool` / 分支 `feat/character-tool` 均已删；只改主进程，电脑端已部署、**无 APK**）：五个人物工具（`get_character` / `patch_character_state` / `update_character_data` / `update_character_tags` / `save_character` 改路径）的 id/characterId 字段经 `resolveCharacter` 认本名 / 别称（共用别称回「指代不明」），`update_character_data` 加 `delete` 删顶层键、回执回显改后键值；生产 `/api/health` 自报 4.16.0 / `d960546` / 指纹 `ba5dede8a5f17285`（PID 32052）。线上观察：人物工具「人物不存在」失败是否归零、改人设是否不再「两连发 update + 再 get 回读」。
 - 「候选清单」与「等作者决定」均未排期，做之前先逐项重新核实证据。生产数值见「主 checkout 关键事实」。现等用户新需求。
@@ -54,7 +58,7 @@
 - 2026-11-25 用户授权：「检查该项目并进行你觉得值得的优化，自己提需求自己改不要停」+
   「记得按你觉得值得的需求进行 git 管理」。该长跑已收线（见「已完成需求包」），现等用户新需求。
 - 开发线纪律（lane-flow）：每个需求包 = 一个独立开发线：
-  `worktree_create` → `session_move` → 从 `feat/v2-rebuild` 开 `feat/<名>`/`fix/<名>` → `npm ci`
+  `worktree_create` → `session_move` → 从 `main` 开 `feat/<名>`/`fix/<名>` → `npm ci`
   → 开发 → 门禁（typecheck+biome）+冒烟 → commit+push → 回**主 checkout**（本目录）
   `git merge --no-ff` → push → `worktree_remove` → **在主 checkout** 跑 `npm run deploy`（主进程有改动）
   / `npm run apk`（前端有改动）
@@ -66,7 +70,7 @@
 
 ## 主 checkout 关键事实
 
-- 主目录：`C:\Users\14270\.local\share\opencode\worktree\754ca1\v2-rebuild`（分支 feat/v2-rebuild）
+- 主目录：`C:\Users\14270\.local\share\opencode\worktree\754ca1\v2-rebuild`（分支 main，2026-12-29 重整后）
 - **生产 server 跑的就是主 checkout 的 `dist/main/index.js`**（deploy.mjs `cwd: root`）——
   **开发线里绝不 deploy / 绝不 build-apk**（会让生产寄生在待删的 worktree 上、且会打 tag 推版本）；
   开发线只靠冒烟脚本验证主进程改动。合并回主 checkout 后再 deploy。
@@ -92,18 +96,17 @@
   详见 AGENTS.md「冒烟」一节。
 - 拆提交后逐个中间提交验门禁的手法：`git worktree add --detach <tmp> <sha>` + `npm ci` + tsc 两套
   + biome；按依赖顺序提交（库层 → 调用层），强耦合的重构（如 jobs.ts+store.ts+loop.ts）合成一个提交。
-- 分支现状（2026-12-28 核对）：`git worktree list` = 本目录 + `E:\MyProject\novel_maker` 的 main；
-  本地只剩 `feat/v2-rebuild` 与 `main`，远端只剩 `origin/feat/v2-rebuild` 与 `origin/main`
-  （健壮性开发线 `robust` / fix/agent-robustness、只读模式开发线 feat/readonly-mode、派生缓存开发线 `recap-fix` / fix/director-cache、事件工具开发线 `event-tool` / feat/event-tool 都已合并并删除；`recap-fix` / `event-tool` 目录被占用只剩空壳，无害）。
+- 分支现状（2026-12-29 重整后核对）：`git worktree list` = 本目录（持 `main`）+ `E:\MyProject\novel_maker`（持 `archive/v1-electron`，v1 归档 checkout）；
+  本地与远端均只剩 `main` 与 `archive/v1-electron`（+ tag `v1-final`），`feat/v2-rebuild` 已删
+  （历史开发线 `robust` / `readonly-mode` / `recap-fix` / `event-tool` 等此前均已合并删除；`recap-fix` / `event-tool` 等空壳目录已于 2026-12-29 清掉）。
 - 上下文纪律：大文件分段读、读完即压缩；冒烟输出绝不直接进上下文。
 
-## 开线坑（2026-11-25 实锤）
+## 开线坑（2026-11-25 实锤；2026-12-29 分支重整后已消解）
 
-- `worktree_create` 默认从 **main（v1）** 拉新 worktree，不是 feat/v2-rebuild！开线后必须
-  `git switch -c <branch> && git reset --hard feat/v2-rebuild`（或先 reset 再开分支）。
+- 原「`worktree_create` 默认从 main（v1）拉、开线要先 reset 到 feat/v2-rebuild」的坑**随 main 升为 v2 主线而消解**：现在 `worktree_create` 从 main 拉即是正确基线，开线无需再 reset。
 - 新 worktree 无 node_modules，`npm ci` 很快（2026-11-25 实测约 6s）；mobile-app/node_modules 仅 build-apk 需要。
 
-## 已完成需求包（均已合并进 feat/v2-rebuild 并 push；每条只留结论与关键提交，细节看 git 历史与 AGENTS.md）
+## 已完成需求包（均已合并进 main 并 push；feat/v2-rebuild 时代=2026-12-29 前，该分支已升格为 main。每条只留结论与关键提交，细节看 git 历史与 AGENTS.md）
 
 ### 2026-12-03 这一轮（章节指引 + 裁纪要校对：电脑端已部署、随 APK v4.15.0 上线）
 
