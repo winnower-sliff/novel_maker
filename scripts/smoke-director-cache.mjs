@@ -49,7 +49,7 @@ const DRAFT = [
   '两个人顺着石阶往下走，海水在脚边拍打，越走越响。石阶尽头是一个不大的洞窟，一条平底小船泊在那里，船头挂着一盏风灯。林岸先跳上船，想起父亲临终前反复摩挲刀柄的样子，喉咙里一阵发紧。',
   '小船穿出洞口的时候，身后的灯塔重新亮了。光柱扫过海面，照见三条人影在滩涂里陷到腰部，正徒劳地往外爬。老周摇着橹，没有回头：「灯一亮，他们就得搁浅到天亮。坐稳了，前面是外海。」'
 ].join('\n\n')
-const RECEIPT_SUMMARY = '林岸借灯塔的暗门甩掉盐帮追踪者，随老周从海蚀洞登船出港。'
+const RECEIPT_SUMMARY = '林岸借灯塔的暗门甩掉盐帮的追踪者，随老周从海蚀洞登船出港，灯塔重新亮起。'
 /** 后台重写纪要时桩的回答：故意带线上实锤的「本章纪要：」回声，服务端要剥掉 */
 const ECHO_SUMMARY = '本章纪要：林岸与老周从暗门脱身，盐帮追兵搁浅到天亮。'
 const REWRITTEN_SUMMARY = '林岸与老周从暗门脱身，盐帮追兵搁浅到天亮。'
@@ -58,8 +58,7 @@ const S_FRESH_1 = `【导演新纪要】林岸在灯室里发现暗门，老周�
 const S_FRESH_2 = `【导演新纪要二】这一版只改纪要不改正文：作者推翻了「老周被动帮忙」的旧说法，改成老周从一开始就等着林岸，暗门是他特意留的。林岸出港时已经明白老周的身份不简单，但两人谁都没有点破。前情梗概里涉及老周动机的条目都要按这版更正，被推翻的旧说法删掉。`
 const S_FRESH_3 = `【导演新纪要三】作者又改了主意：老周的动机留作悬念，纪要里不写他是不是早就等着林岸。林岸出港，追兵搁浅到天亮，灯塔重新亮起——只留这三件事，其余的交给后面的章节去揭。`
 
-/** 身份行定义在 src/main/agent/writer.ts、src/main/agent/loop.ts、src/main/director/*.ts，改了要同步这里 */
-const WRITER_MARK = '你是写作子智能体'
+/** 身份行定义在 src/main/agent/loop.ts、src/main/director/*.ts，改了要同步这里 */
 const RESEARCH_MARK = '你是只读调查员'
 const RECAP_MARK = '你是前情梗概维护员'
 const SUMMARY_MARK = '你是章纪要维护员'
@@ -81,7 +80,7 @@ const SIDE = [
 
 // ── 桩：按 system 身份行路由到三条道，旁路应答后台记忆调用 ──────────────────
 
-const queues = { main: [], writer: [], research: [] }
+const queues = { main: [], research: [] }
 const seen = []
 const sideCalls = new Map()
 const hold = { lane: null, mark: null, parked: [] }
@@ -96,8 +95,7 @@ const release = () => {
   for (const p of hold.parked.splice(0)) respond(p.res, p.item)
 }
 
-const laneOf = (system) =>
-  system.includes(WRITER_MARK) ? 'writer' : system.includes(RESEARCH_MARK) ? 'research' : 'main'
+const laneOf = (system) => (system.includes(RESEARCH_MARK) ? 'research' : 'main')
 
 /**
  * 前情梗概合并的应答：像真模型一样「沿用现有内容」——主线脉络 / 时间地点照请求里的现有梗概带过来
@@ -354,18 +352,14 @@ try {
   const book = await invoke('book:create', { title: '导演自改冒烟之书', targetWords: 800 })
   const lineId = book.activeLineId
 
-  // ── 准备：写一章（导演只写简报，写手一次交稿）────────────────────────────
+  // ── 准备：写一章（导演直写：开写 → 一次交稿自检过 → commit 交纪要）──────────
   const writeFrom = seen.length
   push(
     'main',
     call('write_chapter_draft', { brief: GOOD_BRIEF, title: '暗门' }),
-    call('commit_chapter', {}),
-    call('finish', { message: '写完了。' })
-  )
-  push(
-    'writer',
     call('submit_draft', { text: DRAFT, done: true }),
-    call('finish', { summary: RECEIPT_SUMMARY })
+    call('commit_chapter', { summary: RECEIPT_SUMMARY }),
+    call('finish', { message: '写完了。' })
   )
   const writeJob = await invoke('job:startWrite', book.id)
   await waitDone(writeJob.id, '写第 1 章')
@@ -377,7 +371,7 @@ try {
       ch0.content === DRAFT &&
       ch0.title === '暗门' &&
       ch0.summary === RECEIPT_SUMMARY,
-    '准备：第 1 章《暗门》入书，纪要用写手回执里的'
+    '准备：第 1 章《暗门》入书，纪要来自 commit_chapter 的 summary'
   )
   const directorReqs = seen.slice(writeFrom).filter((s) => s.lane === 'main' && !s.side)
   ok(

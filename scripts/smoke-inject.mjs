@@ -4,7 +4,7 @@
  *   ⓪ isInjectableJob 纯函数：只有 running 的 chat 与 write 的 agent 段可插
  *   ① 在跑 chat 收到插话：不另起任务、插话在下一轮模型调用之前送达、消息行回写 deliveredAt
  *   ② 收尾前送达：finish 之后才来的插话把任务救活——上一轮的收尾话先补给作者，接着办完
- *   ③ 写章任务的导演层可插：写手在跑时发的话，写手交稿后才送到导演；写手自己的请求看不到
+ *   ③ 写章任务直写中可插：插话在导演轮间送达（写手已裁撤，正文由导演分段写，插话落在两轮之间）
  *   ④ 不可插照旧排队：别的书、计划待批（waiting_user）
  *   ⑤ 只读任务被写作模式的插话解锁：闸门松开、系统提示去掉只读一节、payload.readOnly 清掉
  *   ⑥ 写作任务收到只读插话不降级：原任务的改动照常，只多一句说明
@@ -35,8 +35,7 @@ writeFileSync(
   })
 )
 
-/** 身份行定义在 src/main/agent/writer.ts、src/main/agent/loop.ts、src/main/director/*.ts，改了要同步这里 */
-const WRITER_MARK = '你是写作子智能体'
+/** 身份行定义在 src/main/agent/loop.ts、src/main/director/*.ts，改了要同步这里 */
 const RESEARCH_MARK = '你是只读调查员'
 /** 计划书那一步用导演身份行（directorPersona），只能按 user 内容认（director/steps.ts） */
 const PLAN_MARK = '制定写作计划书'
@@ -66,7 +65,7 @@ const SIDE = [
   ['你是会话纪要助手', JSON.stringify({ digest: '无' })]
 ]
 
-// ── 素材（与 smoke-writer-subagent 同源：各段互不相同、不含负向词，一次交稿就能过自检）────
+// ── 素材（与 smoke-direct-write 同源：各段互不相同、不含负向词，一次交稿就能过自检）────
 
 const GOOD_BRIEF =
   '林岸天亮前回到雾津港，在潮汐灯塔下与守塔人老周碰头，想借他的船出港。盐帮的追踪者顺着退潮的滩涂摸过来，老周关灯引他们搁浅，林岸在灯室里发现一条通往海蚀洞的暗门。结尾两人从暗门登船，灯塔在身后重新亮起。基调冷硬克制，短句为主，情绪藏在动作里；要埋「暗门」伏笔，不要直接点破老周的真实身份。'
@@ -80,26 +79,27 @@ const DRAFT = [
   '两个人顺着石阶往下走，海水在脚边拍打，越走越响。石阶尽头是一个不大的洞窟，一条平底小船泊在那里，船头挂着一盏风灯。林岸先跳上船，想起父亲临终前反复摩挲刀柄的样子，喉咙里一阵发紧。',
   '小船穿出洞口的时候，身后的灯塔重新亮了。光柱扫过海面，照见三条人影在滩涂里陷到腰部，正徒劳地往外爬。老周摇着橹，没有回头：「灯一亮，他们就得搁浅到天亮。坐稳了，前面是外海。」'
 ].join('\n\n')
-const RECEIPT_SUMMARY = '林岸借灯塔的暗门甩掉盐帮追踪者，随老周从海蚀洞登船出港。'
+const RECEIPT_SUMMARY = '林岸借灯塔的暗门甩掉盐帮的追踪者，随老周从海蚀洞登船出港，灯塔重新亮起。'
 
-// ── 桩：按 system 身份行路由到三条道，旁路应答后台记忆调用与计划书 ───────────────
+// ── 桩：按 system 身份行路由到两条道，旁路应答后台记忆调用与计划书 ───────────────
 
-const queues = { main: [], writer: [], research: [] }
+const queues = { main: [], research: [] }
 const seen = []
-const hold = { lane: null, parked: [] }
+const hold = { lane: null, parked: [], skip: 0 }
 
 const call = (name, args) => ({ toolCalls: [{ name, arguments: args ?? {} }] })
 const text = (t) => ({ text: t })
 const push = (lane, ...items) => queues[lane].push(...items)
-const holdLane = (lane) => {
-  hold.lane = lane
+/** 扣住主道的请求（skip = 先放行前 N 个主道请求）：扣住某导演轮，插话才落在「模型调用进行中」 */
+const holdLane = (skip = 0) => {
+  hold.lane = 'main'
+  hold.skip = skip
 }
 const release = () => {
   for (const p of hold.parked.splice(0)) respond(p.res, p.item)
 }
 
-const laneOf = (system) =>
-  system.includes(WRITER_MARK) ? 'writer' : system.includes(RESEARCH_MARK) ? 'research' : 'main'
+const laneOf = (system) => (system.includes(RESEARCH_MARK) ? 'research' : 'main')
 
 function respond(res, item) {
   // 客户端（取消任务后的 fetch）可能早断了：对断掉的连接写数据没有意义，也不该抛
@@ -164,9 +164,13 @@ const llm = createServer((req, res) => {
     }
     const item = queues[lane].length ? queues[lane].shift() : '{}'
     if (hold.lane === lane) {
-      hold.lane = null
-      hold.parked.push({ res, item })
-      return
+      if (hold.skip > 0) {
+        hold.skip -= 1
+      } else {
+        hold.lane = null
+        hold.parked.push({ res, item })
+        return
+      }
     }
     respond(res, item)
   })
@@ -230,7 +234,6 @@ const isPlan = (req) =>
 /** 导演的请求（排除后台记忆调用与计划书）；插话之后最后一条 user 不再是任务原文，不能按任务原文过滤 */
 const directorReqs = (from = 0) =>
   seen.slice(from).filter((s) => s.lane === 'main' && !isSide(s) && !isPlan(s))
-const laneReqs = (lane, from = 0) => seen.slice(from).filter((s) => s.lane === lane)
 /** 一条请求里所有 user 文本（OpenAI 形态下 tool_result 之后的插话是一条独立的字符串 user 消息） */
 const userText = (req) =>
   (req.messages ?? [])
@@ -370,41 +373,36 @@ try {
   )
   ok((await cardTitles(lineId)).includes('收尾前插话存的卡'), '② 插话交代的活办了')
 
-  // ── ③ 写章任务的导演层可插 ───────────────────────────────────────────────
-  holdLane('writer')
+  // ── ③ 写章任务直写中可插：插话在导演轮间送达（写手已裁撤，正文由导演分段写） ──
+  holdLane(2)
   push(
     'main',
     call('get_write_context'),
     call('write_chapter_draft', { brief: GOOD_BRIEF, title: '潮汐灯塔' }),
-    call('commit_chapter'),
-    call('finish', { message: '第 1 章已入书。' })
-  )
-  push(
-    'writer',
     call('submit_draft', { text: DRAFT, done: true }),
-    call('finish', { summary: RECEIPT_SUMMARY })
+    call('commit_chapter', { summary: RECEIPT_SUMMARY }),
+    call('finish', { message: '第 1 章已入书。' })
   )
   const seen3 = seen.length
   const w = await invoke('job:startWrite', bookId)
-  await waitParked('③ 写手的模型调用')
-  ok((await invoke('job:get', w.id))?.step === 'agent', '③ 写手在跑时写章任务处于 agent 段')
+  await waitParked('③ 直写的模型调用')
+  ok((await invoke('job:get', w.id))?.step === 'agent', '③ 直写进行中写章任务处于 agent 段')
   const inj3 = await invoke('job:startChat', bookId, '插话：章题用《暗门》')
   ok(inj3.id === w.id, '③ 插话交给写章任务的导演')
   release()
   const wDone = await waitDone(w.id, '③ 插话后的写章任务')
   const reqs3 = directorReqs(seen3)
-  const writerReqs3 = laneReqs('writer', seen3)
   ok(
-    wDone.state === 'done' && reqs3.length === 4,
+    wDone.state === 'done' && reqs3.length === 5,
     `③ 写章任务接着跑完（导演共 ${reqs3.length} 轮）`
   )
   ok(
-    !hasInjection(reqs3[1]) && hasInjection(reqs3[2], '插话：章题用《暗门》'),
-    '③ 插话在写手交稿之后才送到导演'
+    !hasInjection(reqs3[2]) && hasInjection(reqs3[3], '插话：章题用《暗门》'),
+    '③ 插话在下一个导演轮（分段交稿之后、入书之前）送达'
   )
   ok(
-    writerReqs3.length > 0 && writerReqs3.every((r) => !userText(r).includes(INJ_MARK)),
-    '③ 写手的所有请求都看不到插话'
+    reqs3.slice(0, 3).every((r) => !userText(r).includes(INJ_MARK)),
+    '③ 送达前的导演请求都看不到插话'
   )
   ok((await invoke('book:get', bookId)).chapters.length === 1, '③ 章已入书')
 

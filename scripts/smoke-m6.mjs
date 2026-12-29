@@ -1,6 +1,6 @@
 /**
- * M6 冒烟（API 级·全面 agent 化）：startWrite 直通 agent 自主段（主智能体写任务简报→派写作子智能体
- * 分段交稿+自检退回+回执→入书+沉淀）+ 负向词硬闸（「忽然」触发退回给写手自己改）+ chat free agent（带工具调用）。
+ * M6 冒烟（API 级·全面 agent 化）：startWrite 直通 agent 自主段（导演开写→分段直写+自检退回→入书+沉淀）
+ * + 负向词硬闸（「忽然」触发退回给导演自己改）+ chat free agent（带工具调用）。写手已裁撤（DECISIONS §21）。
  * 前置：npm run build（dist 最新）。stub 由本脚本 spawn（AGENT_MODE=1，端口 3923）。
  */
 import { spawn } from 'node:child_process'
@@ -53,7 +53,7 @@ async function waitJob(jobId, pred, label, timeoutMs = 90_000, allowFailed = fal
 
 const dataDir = mkdtempSync(join(tmpdir(), 'nm-m6-smoke-'))
 writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ server: { port: PORT } }))
-// 桩把每个请求体追加到这个文件：断言提示词内容用（导演系统提示、写手提示）
+// 桩把每个请求体追加到这个文件：断言提示词内容用（导演系统提示、开写回执）
 const dumpFile = join(dataDir, 'stub-dump.jsonl')
 const dumped = () =>
   readFileSync(dumpFile, 'utf8')
@@ -98,7 +98,7 @@ try {
   ok(true, '模型配置 → stub')
 
   const book = await invoke('book:create', { title: '冒烟之书', targetWords: 600 })
-  // 负向词硬闸：桩交的稿里有「忽然」，写手 done 时自检应 major → 退回 → 写手 revise_draft 改掉；文风进导演系统提示
+  // 负向词硬闸：直写的稿里有「忽然」，done 自检应 major → 退回 → 导演 revise_draft 改掉；文风进导演系统提示
   await invoke('book:update', book.id, { negativeWords: ['忽然'], styleName: '冷硬短句' })
   await invoke('character:save', {
     lineId: book.activeLineId,
@@ -120,7 +120,7 @@ try {
   ok((ch?.title ?? '') === '雾夜登船', `章标题（${ch?.title}）`)
   ok(
     !(ch?.content ?? '').includes('忽然'),
-    '负向词「忽然」被写手自己改掉（自检退回 → revise_draft）'
+    '负向词「忽然」被导演自己改掉（自检退回 → revise_draft）'
   )
   ok((ch?.content ?? '').length > 300, `正文字数（${ch?.content ?? ''.length}）`)
 
@@ -146,54 +146,37 @@ try {
     )
     ok(count === 1, `running 梗概只有一行（${count}）`)
 
-    // 写作子智能体的提示：吃的是和导演同一份写作简报（出场人物带人设），稳定内容在前、简报在后
+    // 导演直写：硬约束（负向词 / 文风）进导演系统提示，开写回执交代分段用法
     {
-      const writerReq = dumped().find((b) =>
-        String(b.messages?.[0]?.content ?? '').startsWith('你是写作子智能体')
+      const writeReq = dumped().find((b) =>
+        (b.messages ?? []).some(
+          (m) => m.role === 'tool' && String(m.content).startsWith('已开写《雾夜登船》')
+        )
       )
-      const system = String(writerReq?.messages?.[0]?.content ?? '')
-      const firstUser = String(writerReq?.messages?.[1]?.content ?? '')
-      const toolNames = (writerReq?.tools ?? []).map((t) => t.function?.name)
+      const system = String(writeReq?.messages?.[0]?.content ?? '')
+      const openData = String(
+        (writeReq?.messages ?? [])
+          .filter((m) => m.role === 'tool')
+          .map((m) => String(m.content))
+          .find((t) => t.startsWith('已开写《雾夜登船》')) ?? ''
+      )
       ok(
-        system.includes('## 本章目标字数') &&
-          system.includes('## 负向词') &&
+        system.includes('## 负向词') &&
           system.includes('## 文风') &&
           system.includes('## 记忆简报') &&
-          system.indexOf('## 本章目标字数') < system.indexOf('## 记忆简报'),
-        '写手系统提示：硬约束在前（字数/负向词/文风）、记忆简报在后'
+          system.indexOf('## 文风') < system.indexOf('## 记忆简报'),
+        '导演系统提示：硬约束在前（负向词/文风）、记忆简报在后'
       )
       ok(
-        system.includes('本章出场人物') && system.includes('【林岸】（主角）'),
-        '写手提示带出场人物人设'
-      )
-      ok(!system.includes('作者选定的走向'), '写手提示不再出现过时的「作者选定的走向」')
-      ok(
-        firstUser.includes('## 任务简报') && firstUser.includes('## 交稿规则'),
-        '写手首条消息=任务简报+交稿规则'
-      )
-      ok(writerReq?.max_tokens === 8000, `写手每轮输出预算 8000（${writerReq?.max_tokens}）`)
-      ok(
-        [
-          'submit_draft',
-          'revise_draft',
-          'finish',
-          'get_character',
-          'get_card',
-          'read_sample'
-        ].every((t) => toolNames.includes(t)) &&
-          ['save_card', 'commit_chapter', 'write_chapter_draft', 'spawn_subagent'].every(
-            (t) => !toolNames.includes(t)
-          ),
-        `写手工具=读工具+交稿三件套，没有写类工具（${toolNames.length} 个）`
+        openData.includes('正文用 submit_draft 分段交') &&
+          openData.includes('被退回用 revise_draft 就地改（改完自动复检）'),
+        '开写回执交代分段交稿与自检退回的用法'
       )
     }
 
-    // 自检退回 → 写手自己改 → 复检通过：看写手后续请求里的工具结果
+    // 自检退回 → 导演自己改 → 复检通过：看导演请求里的工具结果
     {
-      const writerReqs = dumped().filter((b) =>
-        String(b.messages?.[0]?.content ?? '').startsWith('你是写作子智能体')
-      )
-      const toolResults = writerReqs.flatMap((b) =>
+      const toolResults = dumped().flatMap((b) =>
         (b.messages ?? []).filter((m) => m.role === 'tool').map((m) => String(m.content))
       )
       ok(
@@ -202,53 +185,34 @@ try {
       )
       ok(
         toolResults.some((t) => t.includes('已替换 2 处')),
-        '写手用 revise_draft 改掉两处「忽然」'
+        '导演用 revise_draft 改掉两处「忽然」'
       )
       ok(
-        toolResults.some((t) => t.includes('自检通过')),
+        toolResults.some((t) => t.includes('复检通过')),
         '改完复检通过'
       )
       ok(
         toolResults.some((t) => t.includes('已累计 ') && t.includes('末尾：')),
         '分段交稿：每段回累计字数与末尾'
       )
-    }
-
-    // 回给主智能体的回执不含全文
-    {
-      const mainReq = dumped().find(
-        (b) =>
-          !String(b.messages?.[0]?.content ?? '').startsWith('你是写作子智能体') &&
-          (b.messages ?? []).some(
-            (m) => m.role === 'tool' && String(m.content).includes('写手交稿')
-          )
-      )
-      const receipt = String(
-        (mainReq?.messages ?? []).find(
-          (m) => m.role === 'tool' && String(m.content).includes('写手交稿')
-        )?.content ?? ''
-      )
-      ok(
-        receipt.includes('纪要：') && receipt.includes('伏笔线索') && receipt.includes('设定线索'),
-        '回执带纪要与沉淀线索'
-      )
-      ok(!receipt.includes('正文全文：'), '回执不回灌正文全文')
+      const commitData = toolResults.find((t) => t.startsWith('已入书：')) ?? ''
+      ok(commitData.includes('纪要已记录'), 'commit_chapter 交了 summary，结果交代纪要已记录')
     }
   }
 
-  // 工具卡消息序列：派写手先落一张带任务简报的卡，写手的每一步（查人设 / 交稿 / 回改 / 回执）跟在后面，
-  // 整章交回再落一张「写手交稿」卡
+  // 工具卡消息序列：开写卡先上墙（带任务简报），直写的每一步（查人设 / 分段 / 回改）跟在后面，
+  // 自检过、入书各落一张卡
   let msgs = await invoke('message:list', book.id)
   const tools = msgs.filter((m) => m.meta?.kind === 'tool').map((m) => m.meta.tool)
   ok(
     tools.join(',') ===
-      'get_write_context,write_chapter_draft,get_character,submit_draft,submit_draft,revise_draft,submit_draft,finish,write_chapter_draft,commit_chapter,patch_character_state,save_foreshadow,save_card,finish',
+      'get_write_context,get_character,write_chapter_draft,write_chapter_draft,submit_draft,submit_draft,revise_draft,commit_chapter,patch_character_state,save_foreshadow,save_card,finish',
     `工具卡序列（${tools.join(',')}）`
   )
   const draftCards = msgs.filter(
     (m) => m.meta?.kind === 'tool' && m.meta.tool === 'write_chapter_draft'
   )
-  const [dispatchCard, doneCard] = draftCards
+  const [dispatchCard, openCard] = draftCards
   const excerpt = dispatchCard?.meta?.brief
   ok(
     draftCards.length === 2 &&
@@ -257,27 +221,29 @@ try {
       excerpt.endsWith('…') &&
       dispatchCard.content.length > 120 &&
       dispatchCard.content.startsWith(excerpt.slice(0, 120)),
-    `派写手卡：卡面露任务简报前 120 字，详情是全文（${dispatchCard?.meta?.summary}）`
+    `开写卡：卡面露任务简报前 120 字，详情是全文（${dispatchCard?.meta?.summary}）`
   )
   ok(
-    (doneCard?.meta?.summary ?? '').includes('字') &&
-      doneCard?.meta?.brief === undefined &&
-      String(doneCard?.content ?? '').includes('自检通过') &&
-      !String(doneCard?.content ?? '').includes(ch.content.slice(0, 40)),
-    `写手交稿卡带字数与自检结论、详情不带正文（${doneCard?.meta?.summary}）`
+    (openCard?.meta?.summary ?? '').startsWith('开写《雾夜登船》') &&
+      openCard?.meta?.brief === undefined &&
+      String(openCard?.content ?? '').includes('submit_draft 分段交'),
+    `开写回执卡交代分段用法、不带简报摘录（${openCard?.meta?.summary}）`
   )
-  // 写手的卡（夹在派写手卡与交稿卡之间）带累计字数；所有工具卡的详情都不带没入书的正文
+  // 直写的卡（夹在开写回执卡与入书卡之间）带累计字数；所有工具卡的详情都不带没入书的正文
   {
-    const writerCards = msgs.slice(msgs.indexOf(dispatchCard) + 1, msgs.indexOf(doneCard))
+    const commitCard = msgs.find((m) => m.meta?.tool === 'commit_chapter')
+    const directCards = msgs
+      .slice(msgs.indexOf(openCard) + 1, msgs.indexOf(commitCard))
+      .filter((m) => m.meta?.kind === 'tool')
     const text = msgs
       .filter((m) => m.meta?.kind === 'tool')
       .map((m) => m.content)
       .join('\n')
     ok(
-      writerCards.length === 6 &&
-        writerCards.every((m) => typeof m.meta.words === 'number') &&
-        writerCards.at(-1)?.meta?.words === ch.content.replace(/\s/g, '').length,
-      `写手的每张卡带累计字数，收工那张等于入书字数（${writerCards.at(-1)?.meta.words}）`
+      directCards.length === 3 &&
+        directCards.every((m) => typeof m.meta.words === 'number') &&
+        directCards.at(-1)?.meta?.words === ch.content.replace(/\s/g, '').length,
+      `交稿 / 回改的卡带累计字数，收工那张等于入书字数（${directCards.at(-1)?.meta.words}）`
     )
     ok(
       !text.includes(ch.content.slice(0, 40)) && !text.includes(ch.content.slice(-40)),

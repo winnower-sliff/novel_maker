@@ -51,12 +51,11 @@ const DRAFT2 = [
   '乱礁区的入口藏在两块黑石之间，涨潮时才够船身过。老周眯眼估了估潮头，把船头对准那道缝。船底擦过礁冠，发出一声闷响，随后水面忽然开阔，雾也淡了。',
   '天边泛起灰白的时候，追帆在雾里掉头了。老周把橹固定住，从舱底摸出一盏冷掉的灯：「这灯是给你父亲守夜的，他当年也走过这条道。」林岸接过来，没有点。'
 ].join('\n\n')
-const RECEIPT1 = '林岸与老周从暗门登船出港。'
-const RECEIPT2 = '两人夜航穿过乱礁区甩开盐帮追帆。'
+const RECEIPT1 = '林岸与老周从灯室暗门下到海蚀洞，登船出港，身后的灯塔重新亮起，照见搁浅的追兵。'
+const RECEIPT2 = '两人夜航穿过乱礁区，甩开了盐帮的追帆，天亮前进了外海，灯塔在身后越缩越小。'
 const DESC_NEW = '林岸与老周改道从暗门登船，甩开盐帮的追踪者。'
 
-/** 身份行定义在 src/main/agent/writer.ts、src/main/agent/loop.ts、src/main/director/*.ts，改了要同步这里 */
-const WRITER_MARK = '你是写作子智能体'
+/** 身份行定义在 src/main/agent/loop.ts、src/main/director/*.ts，改了要同步这里 */
 const RECAP_MARK = '你是前情梗概维护员'
 /** 后台记忆调用的旁路应答（本章事件全部由测试直接写库造，抽取一律回空） */
 const SIDE = [
@@ -76,13 +75,13 @@ const SIDE = [
 
 // ── 桩：按 system 身份行路由，旁路应答后台记忆调用 ──────────────────────────
 
-const queues = { main: [], writer: [], research: [] }
+const queues = { main: [] }
 const seen = []
 
 const call = (name, args) => ({ toolCalls: [{ name, arguments: args ?? {} }] })
 const push = (lane, ...items) => queues[lane].push(...items)
 
-const laneOf = (system) => (system.includes(WRITER_MARK) ? 'writer' : 'main')
+const laneOf = () => 'main'
 
 function respond(res, item) {
   if (res.destroyed || res.writableEnded) return
@@ -229,15 +228,12 @@ async function startServer() {
   }
 }
 
-/** 写一章（导演写简报 → 写手一次交稿 → commit）：先排队列再触发；targetWords 对准桩正文长度，免得字数闸退回 */
-const WRITE_TOOLS = (title) => [
+/** 写一章（导演直写：开写 → 一次交稿自检过 → commit 交纪要）：先排队列再触发；targetWords 对准桩正文长度，免得字数闸退回 */
+const WRITE_TOOLS = (title, draft, receipt) => [
   call('write_chapter_draft', { brief: GOOD_BRIEF, title, targetWords: 400 }),
-  call('commit_chapter', {}),
-  call('finish', { message: '写完了。' })
-]
-const WRITE_WRITER = (draft, receipt) => [
   call('submit_draft', { text: draft, done: true }),
-  call('finish', { summary: receipt })
+  call('commit_chapter', { summary: receipt }),
+  call('finish', { message: '写完了。' })
 ]
 /** 等某章的后台抽取落库（archive_marks 有行了）——桩对抽取一律回空，落库即停 */
 async function waitArchived(chapterId, label) {
@@ -279,8 +275,7 @@ try {
   const lineId = book.activeLineId
 
   // ── 写第 1 章，等后台抽取落库（桩回空），然后直接往临时库造事件与所知 ──────
-  push('main', ...WRITE_TOOLS('暗门'))
-  push('writer', ...WRITE_WRITER(DRAFT1, RECEIPT1))
+  push('main', ...WRITE_TOOLS('暗门', DRAFT1, RECEIPT1))
   const w1 = await invoke('job:startWrite', book.id)
   await waitDone(w1.id, '写第 1 章')
   const detail1 = await invoke('book:get', book.id)
@@ -497,8 +492,7 @@ try {
   ok(others === 3, '③ 同人物其余所知（含无事件的 know-3）原样保留')
 
   // ── ① 写第 2 章（抽取回空 = 没抽过事件），list_events 回说明文案 ──────────
-  push('main', ...WRITE_TOOLS('外海'))
-  push('writer', ...WRITE_WRITER(DRAFT2, RECEIPT2))
+  push('main', ...WRITE_TOOLS('外海', DRAFT2, RECEIPT2))
   const w2 = await invoke('job:startWrite', book.id)
   await waitDone(w2.id, '写第 2 章')
   const detail2 = await invoke('book:get', book.id)

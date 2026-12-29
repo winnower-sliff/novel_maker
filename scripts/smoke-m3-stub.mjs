@@ -3,7 +3,7 @@
  * 用法：node scripts/smoke-m3-stub.mjs
  * 每收到一次 /v1/chat/completions 弹出下一个预设；队列空了回空 JSON。
  * 后台记忆调用（前情梗概合并 / 改稿后重写章纪要 / 章后抽事件时间线）与主链路并发到达，走旁路应答、不吃队列（见 SIDE_ROUTES）。
- * 子智能体（写作子智能体 / 只读调查员）按 system 身份行路由到各自的队列，不吃主队列（见 SUB_QUEUES）。
+ * 只读调查员按 system 身份行路由到独立的队列，不吃主队列（见 SUB_QUEUES）；写手已裁撤（DECISIONS §21），直写链在主队列里。
  */
 import { appendFileSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -299,16 +299,23 @@ const QUEUE = process.env.CHAT_FIRST
 // 元素为 string=纯文本 delta；{tool_calls:[{name,arguments}]}=工具调用响应
 // CHAT_IN_QUEUE=0 时去掉 chat 段（m4 场景：写章后直接 revise/review/diagnose）
 // 走向卡已废除：startWrite 直通 agent 链（无 directions 响应）
-// 写章正文由写作子智能体写：它的调用按 system 身份行进 WRITER_QUEUE，主队列里没有正文响应
-const WRITER_MARK = '你是写作子智能体'
+// 写手已裁撤（DECISIONS §21）：正文由导演分段直写，submit_draft / revise_draft 都在主队列里
 const RESEARCH_MARK = '你是只读调查员'
-// 主智能体给写手的任务简报（≥60 字才收）
+// 任务简报（≥60 字才收）
 const GOOD_BRIEF =
   '林岸在七号泊位缆桩后藏身半夜，盐帮提灯巡逻逼近，一条狗几乎嗅出他的藏身处，码头另一头突然传来铁器砸落声引开巡逻。中段潮水转向，他摸上只放了一半跳板的货船，藏进蔗糖筐夹层，起锚的绞盘声里他摸到刀柄内侧被磨掉一半的「沈」字。结尾船离岸后蓑衣老船工提灯下舱，径直站在蔗糖筐前，报出盐帮的悬赏。基调冷硬，短句为主，情绪藏在动作里；要埋「沈」字伏笔，避免直接点破刻痕含义。'
-// 写作子智能体队列：读一次人设 → 分两段交稿（第二段 done 触发自检：DRAFT 含负向词「忽然」→ major 退回）
-// → revise_draft 把「忽然」全部去掉 → 复检通过 → finish 交回执（回执原句都出自去掉「忽然」后的正文）
-const WRITER_QUEUE = [
+// 直写链：读人设 → 开写 → 分两段交稿（第二段 done 触发自检：DRAFT 含负向词「忽然」→ major 退回）
+// → revise_draft 把「忽然」全部去掉 → 自动复检通过 → commit_chapter 交纪要
+const COMMIT_SUMMARY =
+  '林岸雾夜藏身七号泊位，借码头异响引开盐帮巡逻，藏进蔗糖筐随船离港；老船工下舱点破悬赏画像已送南屿。'
+const WRITE_CHAIN = [
+  { tool_calls: [{ name: 'get_write_context', arguments: {} }] },
   { tool_calls: [{ name: 'get_character', arguments: { name: '林岸' } }] },
+  {
+    tool_calls: [
+      { name: 'write_chapter_draft', arguments: { brief: GOOD_BRIEF, title: '雾夜登船' } }
+    ]
+  },
   {
     tool_calls: [
       { name: 'submit_draft', arguments: { text: DRAFT_PARAS.slice(0, 2).join('\n\n') } }
@@ -320,39 +327,11 @@ const WRITER_QUEUE = [
     ]
   },
   { tool_calls: [{ name: 'revise_draft', arguments: { find: '忽然', replace: '' } }] },
-  { tool_calls: [{ name: 'submit_draft', arguments: { done: true } }] },
   {
     tool_calls: [
       {
-        name: 'finish',
-        arguments: {
-          summary:
-            '林岸雾夜藏身七号泊位，借码头异响引开盐帮巡逻，藏进蔗糖筐随船离港；老船工下舱点破悬赏画像已送南屿。',
-          characters: [
-            {
-              name: '林岸',
-              patch: { location: '南屿货船·蔗糖舱', mood: '紧绷' },
-              evidence: '他把断刀塞进蔗糖筐的夹层，自己也蜷了进去'
-            }
-          ],
-          foreshadows: [
-            {
-              title: '断刀的来历',
-              detail: '刀柄内侧刻着被磨掉一半的「沈」字，父亲至死不肯解释。',
-              status: 'open',
-              evidence: '刀柄内侧那道刻痕——一个被磨掉一半的「沈」字'
-            }
-          ],
-          settings: [
-            {
-              kind: 'geography',
-              title: '雾津港七号泊位',
-              readerText: '常年大雾的深水泊位，夜里潮水定时辰。',
-              authorText: '七号泊位专走南屿的私货船。',
-              evidence: '盐帮悬赏你的画像，今早已经送到了南屿'
-            }
-          ]
-        }
+        name: 'commit_chapter',
+        arguments: { summary: COMMIT_SUMMARY }
       }
     ]
   }
@@ -433,24 +412,7 @@ const AGENT_QUEUE = [
   // 走向卡已废除：startWrite 直通 agent 链（无 directions 响应）
   // PLAN_MODE=1：链头多一条计划响应（genChapterPlan 的 callJson）
   ...(process.env.PLAN_MODE === '1' ? [PLAN_JSON] : []),
-  { tool_calls: [{ name: 'get_write_context', arguments: {} }] },
-  {
-    tool_calls: [
-      {
-        name: 'write_chapter_draft',
-        arguments: { brief: GOOD_BRIEF, title: '雾夜登船' }
-      }
-    ]
-  },
-  // 正文在 WRITER_QUEUE 里由写作子智能体交稿；纪要不传，缺省用写手回执里的
-  {
-    tool_calls: [
-      {
-        name: 'commit_chapter',
-        arguments: {}
-      }
-    ]
-  },
+  ...WRITE_CHAIN,
   {
     tool_calls: [
       {
@@ -613,13 +575,10 @@ const sideRoute = (body) => {
   const system = systemOf(body)
   return system ? (SIDE_ROUTES.find((r) => system.includes(r.mark))?.text ?? null) : null
 }
-// 子智能体的调用：写作子智能体 / 只读调查员与主智能体并发嵌套到达，按 system 身份行进各自的队列，
-// 不吃主队列（队列空了回空 JSON，与主队列同款）。
-// 身份行分别定义在 src/main/agent/writer.ts 与 src/main/agent/loop.ts，改了要同步这里。
-const SUB_QUEUES = [
-  { mark: WRITER_MARK, name: '写手', queue: WRITER_QUEUE },
-  { mark: RESEARCH_MARK, name: '调查员', queue: RESEARCH_QUEUE }
-]
+// 子智能体的调用：只读调查员与主智能体并发嵌套到达，按 system 身份行进调查员队列，
+// 不吃主队列（队列空了回空 JSON，与主队列同款）。写手已裁撤，没有写手队列。
+// 身份行定义在 src/main/agent/loop.ts，改了要同步这里。
+const SUB_QUEUES = [{ mark: RESEARCH_MARK, name: '调查员', queue: RESEARCH_QUEUE }]
 const describe = (item) =>
   typeof item === 'object' ? `tool_calls→${item.tool_calls.map((t) => t.name).join(',')}` : 'text'
 /** 按预设应答一次（SSE）：对象=工具调用，字符串=纯文本 */

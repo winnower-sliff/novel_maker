@@ -226,7 +226,7 @@ export function createDraftGate(opts: DraftGateOpts): DraftGate {
         summary: '本章写完，自检通过',
         data: `${lead ? `${lead}。复检通过，` : `已收稿 ${words()} 字，自检通过。`}现在 commit_chapter 入书（summary 交本章纪要；章题没定就一并给 title）。`
       },
-      '自检通过。'
+      lead ? `${lead}，复检通过。` : '自检通过。'
     )
   }
 
