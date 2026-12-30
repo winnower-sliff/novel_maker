@@ -1043,7 +1043,7 @@ export function execTool(name: string, input: Record<string, unknown>, ctx: Tool
         : chars.map((c) => {
             const st = Object.entries(c.state)
               .filter(([, v]) => v)
-              .map(([k, v]) => `${k}=${v}`)
+              .map(([k, v]) => `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`)
               .join(' ')
             const rel = c.relations.map((r) => `${r.to}(${r.label})`).join(' ')
             return `【${c.role || '人物'}${c.pinned ? '·钉' : ''}】${c.name}${aliasTag(c)} (id=${c.id})${c.tags.length ? ` #${c.tags.join(' #')}` : ''}：${st}${rel ? ` 关系：${rel}` : ''}`
@@ -1275,6 +1275,10 @@ export function execTool(name: string, input: Record<string, unknown>, ctx: Tool
         if (hit?.character) rawId = hit.character.id
       }
       const isNew = !rawId
+      // relations 是关系网保留键，不进活状态（顶层的 relations 参数才是正道）
+      const initialState = (input.state as CharacterState) ?? undefined
+      const droppedStateRelations = Boolean(initialState && 'relations' in initialState)
+      if (initialState && droppedStateRelations) delete initialState.relations
       const ch = store.saveCharacter({
         id: isNew ? undefined : rawId,
         lineId,
@@ -1284,7 +1288,7 @@ export function execTool(name: string, input: Record<string, unknown>, ctx: Tool
         data: isNew ? ((input.data as Record<string, unknown>) ?? undefined) : undefined,
         tags: isNew && Array.isArray(input.tags) ? (input.tags as string[]) : undefined,
         // 活状态同理：写作过程中由 patch_character_state 逐步演进，改元信息不能顺手抹掉
-        state: isNew ? ((input.state as CharacterState) ?? undefined) : undefined,
+        state: isNew ? initialState : undefined,
         relations: (input.relations as Character['relations']) ?? undefined,
         pinned: typeof input.pinned === 'boolean' ? input.pinned : undefined
       })
@@ -1292,7 +1296,7 @@ export function execTool(name: string, input: Record<string, unknown>, ctx: Tool
       return {
         ok: true,
         summary: `${isNew ? '建' : '改'}人物「${ch.name}」`,
-        data: `已保存 ${ch.name}（${ch.role || '人物'}）(id=${ch.id})`
+        data: `已保存 ${ch.name}（${ch.role || '人物'}）(id=${ch.id})${droppedStateRelations ? '；已忽略 state.relations（关系网走 relations 参数）' : ''}`
       }
     }
     case 'update_character_tags': {
