@@ -1,17 +1,11 @@
 # 任务交接板
 
-## 当前状态：进行中——人物活状态混入脏 relations 键（2026-12-30，开发线 `state-relations`）
+## 当前状态：空闲（2026-12-30 深夜）
 
-- 需求（用户原话）：菲林 `state` 里混入 `relations` 字段（数组 [{to,label}]），list_characters 显示 `relations=[object Object]`，是脏数据；关系网只该在顶层 `relations` 字段。检查相关内容后在数据结构与 APK 一起修。
-- 事实已核：生产库仅菲林 1 个脏键（现为空串）；顶层 relations 正常（妮娜/萝莎两条）；[object Object] 根因在 `list_characters` 的 `${k}=${v}` 模板串化。
-- 计划：
-  - [x] ① `tools.ts` list_characters：值非字符串用 `JSON.stringify(v)`（防一切对象值串化）
-  - [x] ② `tools.ts` patch_character_state：patch 含 `relations` 键整次拒绝（ok:false + 指引走 save_character 的 relations 参数）；save_character 初始 state 剔除 `relations` 并在回执说明；两处 schema description 补「relations 是关系网保留键不进 state」
-  - [x] ③ `store.ts` 加 `sweepStateRelations`（dbEpoch 防重，扫 `state LIKE '%"relations"%'` 删键+日志、不动 updated_at；插在 patchCharacterStates 后）；`index.ts` 在 sweepLegacyAliases() 后调用
-  - [x] ④ `mobile/src/pages/Cards.tsx` CharacterDetail 的 stateExtra 过滤 `relations` 键（防旧数据重复显示「关系」节）
-  - [x] ⑤ smoke-character-tool 加用例（patch 拒 relations / save 初始 state 剔 relations / list_characters 对象值非 [object Object]）
-  - [ ] ⑥ verify 全绿 → commit+push → 主 checkout merge --no-ff → push → deploy → apk → 清回空闲 → 删探针 `%LOCALAPPDATA%/Temp/opencode/state-relations-probe.mjs`
-- 下一步：`npm run verify` 正在后台跑（日志 `%LOCALAPPDATA%/Temp/opencode/verify-relations.log`）；绿了就按 ⑥ 收线。
+- 「人物活状态混入脏 relations 键」**已收线**（合并 `2716e84`，开发线 `state-relations` / 分支 `feat/state-relations` 均已删；电脑端已部署（PID 41392），随 **APK v4.18.1** 上线，release `c3d05dd` tag v4.18.1 已推）：`patch_character_state` 拒 relations 保留键（指路 save_character 的 relations 参数）、`save_character` 新建初始 state 剔 relations（回执说明）、两处 schema 提示、`sweepStateRelations` 存量清扫（dbEpoch 防重，启动时跑——**生产 22:59:16 已清掉菲林的脏键**）、`list_characters` 非字符串值 JSON.stringify（[object Object] 根修）、手机 CharacterDetail 过滤 state.relations（防旧数据重复显示「关系」节）；verify 31 套全绿（smoke-character-tool 新增 D 节用例）。
+- 本轮真机验收两条：①升级 APK v4.18.1 后菲林详情不再出现重复的「关系」节；②导演再想把关系写进活状态会被拒并改走 save_character 的 relations 参数。
+- 线上观察：导演是否稳定改走 relations 参数（回执说明只在新建时提示；patch 拒绝信息每次都在）。
+- 「候选清单」与「等作者决定」均未排期，做之前先逐项重新核实证据。生产数值见「主 checkout 关键事实」。
 
 ## 上一状态（空闲，2026-12-30）
 
