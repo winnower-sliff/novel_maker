@@ -521,7 +521,11 @@ function CharacterDetail({ ch }: { ch: Character }) {
   const state = (ch.state ?? {}) as Record<string, unknown>
   const stateBase = STATE_BASE_KEYS.filter((k) => typeof state[k] === 'string' && state[k])
   const stateExtra = Object.keys(state).filter(
-    (k) => !STATE_BASE_KEYS.includes(k) && state[k] != null && typeof state[k] === 'object'
+    (k) =>
+      !STATE_BASE_KEYS.includes(k) &&
+      k !== 'relations' &&
+      state[k] != null &&
+      typeof state[k] === 'object'
   )
   const dataKeys = Object.keys(ch.data ?? {}).filter((k) => ch.data[k] != null)
   return (

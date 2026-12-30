@@ -25,7 +25,7 @@ import type {
   StoryLine,
   StyleProfile
 } from '../shared/types.js'
-import { getDb, snapshotDb } from './db.js'
+import { dbEpoch, getDb, snapshotDb } from './db.js'
 import { parseSampleSections } from './sampleParse.js'
 import { indexChapterContent, unindexChapter } from './searchIndex.js'
 
@@ -958,6 +958,35 @@ export function patchCharacterStates(patches: Array<{ id: string; patch: Charact
     if (!old) continue
     upd.run(JSON.stringify({ ...old.state, ...p.patch }), now, p.id)
   }
+}
+
+// 存量清扫的换库防重（同 sweepLegacyAliases 的 epoch 模式）
+let sweptStateRelationsEpoch = -1
+
+/** 存量清扫：relations 是关系网保留键，活状态里混进来的脏键一次性删除（不动 updated_at，后台记账不该让人物往前跳） */
+export function sweepStateRelations(): void {
+  const epoch = dbEpoch()
+  if (sweptStateRelationsEpoch === epoch) return
+  sweptStateRelationsEpoch = epoch
+  const db = getDb()
+  const rows = db
+    .prepare('SELECT id, name, state FROM characters WHERE state LIKE \'%"relations"%\'')
+    .all() as Array<{ id: string; name: string; state: string }>
+  let swept = 0
+  for (const row of rows) {
+    let st: Record<string, unknown>
+    try {
+      st = JSON.parse(row.state) as Record<string, unknown>
+    } catch {
+      continue
+    }
+    if (!('relations' in st)) continue
+    delete st.relations
+    db.prepare('UPDATE characters SET state = ? WHERE id = ?').run(JSON.stringify(st), row.id)
+    swept++
+    console.log(`[store] 清理活状态脏键：${row.name}→relations`)
+  }
+  if (swept > 0) console.log(`[store] 活状态脏键清理完成：${swept} 人`)
 }
 
 export function deleteCharacter(id: string): boolean {

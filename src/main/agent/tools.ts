@@ -396,7 +396,7 @@ export function toolDefs(): ToolDef[] {
           state: {
             type: 'object',
             description:
-              '初始活状态，仅新建时可带（已有人物改活状态用 patch_character_state，传了也不生效）。七要素字段收字符串：{location?,body?,mood?,items?,knows?,goal?}；也可加任意自定义键（对象/数组皆可，设定页递归渲染）',
+              '初始活状态，仅新建时可带（已有人物改活状态用 patch_character_state，传了也不生效）。七要素字段收字符串：{location?,body?,mood?,items?,knows?,goal?}；也可加任意自定义键（对象/数组皆可，设定页递归渲染）；relations 是关系网保留键，不进 state（改关系用本工具的 relations 参数）',
             properties: {
               location: { type: 'string' },
               body: { type: 'string', description: '身体状态（伤病等）' },
@@ -475,7 +475,7 @@ export function toolDefs(): ToolDef[] {
           patch: {
             type: 'object',
             description:
-              '只传要改的键，其余保留。七要素（location/body/mood/items/knows/goal）收字符串；自定义键可放对象/数组（设定页递归渲染，整键替换语义——复杂键先 list_characters 读旧值改完再写）',
+              '只传要改的键，其余保留。七要素（location/body/mood/items/knows/goal）收字符串；自定义键可放对象/数组（设定页递归渲染，整键替换语义——复杂键先 list_characters 读旧值改完再写）；relations 是关系网保留键，不进活状态（改关系用 save_character 的 relations 参数）',
             properties: {
               location: { type: 'string' },
               body: { type: 'string' },
@@ -1043,7 +1043,7 @@ export function execTool(name: string, input: Record<string, unknown>, ctx: Tool
         : chars.map((c) => {
             const st = Object.entries(c.state)
               .filter(([, v]) => v)
-              .map(([k, v]) => `${k}=${v}`)
+              .map(([k, v]) => `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`)
               .join(' ')
             const rel = c.relations.map((r) => `${r.to}(${r.label})`).join(' ')
             return `【${c.role || '人物'}${c.pinned ? '·钉' : ''}】${c.name}${aliasTag(c)} (id=${c.id})${c.tags.length ? ` #${c.tags.join(' #')}` : ''}：${st}${rel ? ` 关系：${rel}` : ''}`
@@ -1275,6 +1275,10 @@ export function execTool(name: string, input: Record<string, unknown>, ctx: Tool
         if (hit?.character) rawId = hit.character.id
       }
       const isNew = !rawId
+      // relations 是关系网保留键，不进活状态（顶层的 relations 参数才是正道）
+      const initialState = (input.state as CharacterState) ?? undefined
+      const droppedStateRelations = Boolean(initialState && 'relations' in initialState)
+      if (initialState && droppedStateRelations) delete initialState.relations
       const ch = store.saveCharacter({
         id: isNew ? undefined : rawId,
         lineId,
@@ -1284,7 +1288,7 @@ export function execTool(name: string, input: Record<string, unknown>, ctx: Tool
         data: isNew ? ((input.data as Record<string, unknown>) ?? undefined) : undefined,
         tags: isNew && Array.isArray(input.tags) ? (input.tags as string[]) : undefined,
         // 活状态同理：写作过程中由 patch_character_state 逐步演进，改元信息不能顺手抹掉
-        state: isNew ? ((input.state as CharacterState) ?? undefined) : undefined,
+        state: isNew ? initialState : undefined,
         relations: (input.relations as Character['relations']) ?? undefined,
         pinned: typeof input.pinned === 'boolean' ? input.pinned : undefined
       })
@@ -1292,7 +1296,7 @@ export function execTool(name: string, input: Record<string, unknown>, ctx: Tool
       return {
         ok: true,
         summary: `${isNew ? '建' : '改'}人物「${ch.name}」`,
-        data: `已保存 ${ch.name}（${ch.role || '人物'}）(id=${ch.id})`
+        data: `已保存 ${ch.name}（${ch.role || '人物'}）(id=${ch.id})${droppedStateRelations ? '；已忽略 state.relations（关系网走 relations 参数）' : ''}`
       }
     }
     case 'update_character_tags': {
@@ -1353,6 +1357,14 @@ export function execTool(name: string, input: Record<string, unknown>, ctx: Tool
     case 'patch_character_state': {
       const { lineId } = ctxLine(ctx)
       const patch = (input.patch as CharacterState) ?? {}
+      // relations 是关系网保留键，不进活状态（顶层的 save_character relations 参数才是正道）
+      if ('relations' in patch) {
+        return {
+          ok: false,
+          summary: '活状态不放关系网',
+          data: 'relations 是关系网保留键，不进活状态。改关系网用 save_character 的 relations 参数（[{to,label}] 整体替换）。'
+        }
+      }
       let target = null
       const id = typeof input.characterId === 'string' ? input.characterId : ''
       if (id) {
