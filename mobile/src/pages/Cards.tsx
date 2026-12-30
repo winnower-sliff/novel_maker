@@ -1,6 +1,7 @@
 import type { Card, Character, Foreshadow } from '@shared/types'
 import { useMemo, useState } from 'react'
 import { ErrorBox } from '../components/ErrorBox'
+import { Markdown } from '../components/Markdown'
 import { useBook, useCards, useCharacters, useForeshadows } from '../lib/queries'
 import { toastError } from '../lib/toastStore'
 import { useUiStore } from '../lib/uiStore'
@@ -220,23 +221,19 @@ function CardsList({ lineId }: { lineId: string }) {
           {c.readerText && (
             <div className="mb-2">
               <div className="mb-1 text-[11px] text-stone-400">读者已知</div>
-              <div className="whitespace-pre-wrap text-xs leading-relaxed text-stone-500">
-                {c.readerText}
-              </div>
+              <Markdown text={c.readerText} className="text-xs leading-relaxed text-stone-500" />
             </div>
           )}
           {c.authorText && (
             <div className="mb-2">
               <div className="mb-1 text-[11px] text-stone-400">作者真相</div>
-              <div className="whitespace-pre-wrap text-xs leading-relaxed text-stone-500">
-                {c.authorText}
-              </div>
+              <Markdown text={c.authorText} className="text-xs leading-relaxed text-stone-500" />
             </div>
           )}
           {c.revealPlan && (
             <div>
               <div className="mb-1 text-[11px] text-stone-400">揭示计划</div>
-              <div className="text-xs leading-relaxed text-stone-500">{c.revealPlan}</div>
+              <Markdown text={c.revealPlan} className="text-xs leading-relaxed text-stone-500" />
             </div>
           )}
           {c.data && Object.keys(c.data).length > 0 && (
@@ -301,15 +298,20 @@ function CardsList({ lineId }: { lineId: string }) {
   )
 }
 
+/** 长文值（agent 写的设定卡 data 常是 markdown 正文）：走 Markdown 渲染；短值（表格单元、单词）保持纯文本 */
+function isLongForm(s: string) {
+  return s.includes('\n') || s.length > 60
+}
+
 /** 设定页递归 JSON 渲染：对象→键值树、对象数组→表格、标量数组→列表、标量→文本；值类型不合法不崩 */
 function JsonView({ value }: { value: unknown }) {
   if (value == null || value === '') return <span className="text-xs text-stone-300">—</span>
   if (typeof value !== 'object') {
-    return (
-      <span className="whitespace-pre-wrap text-xs leading-relaxed text-stone-600">
-        {String(value)}
-      </span>
-    )
+    const s = String(value)
+    if (typeof value === 'string' && isLongForm(s)) {
+      return <Markdown text={s} className="text-xs leading-relaxed text-stone-600" />
+    }
+    return <span className="whitespace-pre-wrap text-xs leading-relaxed text-stone-600">{s}</span>
   }
   if (Array.isArray(value)) {
     if (value.length === 0) return <span className="text-xs text-stone-300">—</span>
@@ -701,7 +703,7 @@ function ForeshadowDetail({ f, chLabel }: { f: Foreshadow; chLabel: (id: string)
         </div>
       )}
       {f.detail ? (
-        <div className="whitespace-pre-wrap text-xs leading-relaxed text-stone-600">{f.detail}</div>
+        <Markdown text={f.detail} className="text-xs leading-relaxed text-stone-600" />
       ) : (
         <div className="text-xs text-stone-400">（无详情）</div>
       )}
