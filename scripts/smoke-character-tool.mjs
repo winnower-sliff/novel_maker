@@ -166,6 +166,69 @@ try {
   ok('required 放宽为只必传 id', required.length === 1 && required[0] === 'id')
   const patchDef = defs.find((d) => d.name === 'patch_character_state')
   ok('patch_character_state 描述不再说「优先用 id」', !JSON.stringify(patchDef).includes('优先用'))
+
+  // ── D. 活状态不放 relations 脏键（关系网只住顶层字段） ──
+  const r16 = await execTool(
+    'patch_character_state',
+    { characterId: '菲林', patch: { relations: [{ to: '妮娜', label: '以物抵账' }] } },
+    { bookId: book.id }
+  )
+  ok(
+    'patch 带 relations 整次拒',
+    !r16.ok &&
+      r16.summary.includes('活状态不放关系网') &&
+      r16.data.includes('save_character 的 relations 参数')
+  )
+  ok('拒了就不落库', store.getCharacter(feilin.id).state.relations === undefined)
+
+  const r17 = await execTool(
+    'save_character',
+    {
+      name: '新人物',
+      state: { goal: '测试', relations: [{ to: '菲林', label: '旧脏键' }] },
+      relations: [{ to: '梅露', label: '正式关系' }]
+    },
+    { bookId: book.id }
+  )
+  const fresh = store.listCharacters(line.id).find((c) => c.name === '新人物')
+  ok(
+    '新建初始 state 剔 relations 并回执说明',
+    r17.ok &&
+      r17.data.includes('已忽略 state.relations') &&
+      fresh != null &&
+      fresh.state.relations === undefined &&
+      fresh.state.goal === '测试'
+  )
+  ok(
+    '顶层 relations 照常生效',
+    fresh != null && fresh.relations.length === 1 && fresh.relations[0]?.to === '梅露'
+  )
+
+  // list_characters 对对象值出 JSON，不再 [object Object]
+  store.patchCharacterStates([{ id: feilin.id, patch: { mood: '平静', secrets: { a: 1 } } }])
+  const r18 = await execTool('list_characters', {}, { bookId: book.id })
+  ok(
+    'list_characters 对象值 JSON 串化',
+    r18.ok && r18.data.includes('secrets={"a":1}') && !r18.data.includes('[object Object]')
+  )
+
+  // 存量清扫：工具层已拦，走 store.patchCharacterStates 模拟历史脏数据
+  store.patchCharacterStates([
+    { id: feilin.id, patch: { relations: [{ to: '妮娜', label: '脏键' }] } }
+  ])
+  store.sweepStateRelations()
+  ok('存量清扫删掉脏键', store.getCharacter(feilin.id).state.relations === undefined)
+  ok('清扫只删 relations 不动其他键', store.getCharacter(feilin.id).state.secrets != null)
+  // epoch 防重：同一库第二次调用直接跳过（再脏一次也留着）
+  store.patchCharacterStates([
+    { id: feilin.id, patch: { relations: [{ to: '妮娜', label: '再脏' }] } }
+  ])
+  store.sweepStateRelations()
+  ok('epoch 防重：二次调用跳过', store.getCharacter(feilin.id).state.relations !== undefined)
+
+  ok('patch schema 点名 relations 保留键', JSON.stringify(patchDef).includes('关系网保留键'))
+  const saveDef = defs.find((d) => d.name === 'save_character')
+  ok('save schema 点名 relations 保留键', JSON.stringify(saveDef).includes('关系网保留键'))
 } finally {
   // 本进程开着的 sqlite 句柄不关，目录删不掉
   closeDb()

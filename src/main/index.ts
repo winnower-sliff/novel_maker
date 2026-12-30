@@ -7,7 +7,7 @@ import { recoverJobsOnBoot, watchdogTick } from './jobs.js'
 import { stampLogLines } from './logStamp.js'
 import { startServer } from './server.js'
 import { getServerStatus } from './serverState.js'
-import { purgeDraftBooks } from './store.js'
+import { purgeDraftBooks, sweepStateRelations } from './store.js'
 import { shutdown, startTray } from './tray.js'
 
 // 最先装上：之后每一行日志（含启动序列与未捕获异常）都带时间戳
@@ -22,6 +22,8 @@ async function main(): Promise<void> {
   purgeDraftBooks()
   // 存量别称一次性清理：修复前记下的泛指描述（「年轻外乡人」「这女人」）拿去匹配满篇误中
   sweepLegacyAliases()
+  // 存量清扫：活状态里混入的 relations 脏键（关系网只住顶层字段）
+  sweepStateRelations()
   // 写作任务恢复：重启前 running 的任务标 failed（W13 可 retry 续跑）+ 看门狗巡检
   recoverJobsOnBoot()
   setInterval(watchdogTick, 60_000).unref()
