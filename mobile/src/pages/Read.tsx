@@ -41,6 +41,10 @@ export default function Read() {
   const boxRef = useRef<HTMLDivElement>(null)
   // 阅读进度条：top = 已滚比例，thumb = 可视区占内容比例（内容不足一屏时为 null）
   const [scrollState, setScrollState] = useState<{ top: number; thumb: number } | null>(null)
+  // 按章记忆的已滚比例（0~1）：切页回来 / 翻回读过的一章都还原到上回的位置
+  const scrollMapRef = useRef<Record<string, number>>({})
+  // 滚动位置节流落盘的计时器（滚动停约 500ms 写一次）
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   // 夜间主题：同一个开关（阅读主题）也管目录、字号面板、按钮与弹层的深浅两套类名
   const dark = theme === 'dark'
   const tone = (light: string, night: string) => (dark ? night : light)
@@ -48,18 +52,22 @@ export default function Read() {
   const book = data?.book
   const activeLineId = book?.activeLineId ?? ''
 
-  // 阅读偏好与进度恢复
+  // 阅读偏好与进度恢复（listOpen 一起记：退出时在目录，回来还在目录；章 id 仍保留，
+  // 下次点开还是那一章）。旧存档没有 listOpen 时维持老行为——有 chapterId 直接进阅读页
   useEffect(() => {
-    loadJson<Record<string, unknown>>(`read:${openBookId}`).then((saved) => {
-      if (saved) {
-        const s = saved as { chapterId?: string; fontSize?: number; theme?: Appearance }
-        if (s.fontSize) setFontSize(s.fontSize)
-        if (s.theme && s.theme in THEME_BG) setTheme(s.theme)
-        if (s.chapterId) {
-          setChapterId(s.chapterId)
-          setListOpen(false)
-        }
-      }
+    loadJson<{
+      chapterId?: string
+      fontSize?: number
+      theme?: Appearance
+      listOpen?: boolean
+      scrollMap?: Record<string, number>
+    }>(`read:${openBookId}`).then((saved) => {
+      if (!saved) return
+      if (saved.fontSize) setFontSize(saved.fontSize)
+      if (saved.theme && saved.theme in THEME_BG) setTheme(saved.theme)
+      if (saved.scrollMap) scrollMapRef.current = saved.scrollMap
+      if (saved.chapterId) setChapterId(saved.chapterId)
+      setListOpen(saved.listOpen ?? !saved.chapterId)
     })
   }, [openBookId])
 
@@ -89,22 +97,30 @@ export default function Read() {
     if (fetched === null) setListOpen(true)
   }, [fetched])
 
-  const persist = (patch: { chapterId?: string; fontSize?: number; theme?: Appearance }) => {
+  const persist = (patch: {
+    chapterId?: string
+    fontSize?: number
+    theme?: Appearance
+    listOpen?: boolean
+  }) => {
     saveJson(`read:${openBookId}`, {
       chapterId: patch.chapterId ?? chapterId ?? undefined,
       fontSize: patch.fontSize ?? fontSize,
-      theme: patch.theme ?? theme
+      theme: patch.theme ?? theme,
+      listOpen: patch.listOpen ?? listOpen,
+      scrollMap: scrollMapRef.current
     })
   }
 
   /** 切到某一章。键没变时查询不会自己重拉（比如失败后再点同一章），这里补一次 */
   const go = (id: string) => {
-    persist({ chapterId: id })
+    persist({ chapterId: id, listOpen: false })
     if (id !== chapterId) setChapterId(id)
     else if (!chapterQuery.isFetching) void chapterQuery.refetch()
   }
-  /** 回目录：屏幕上不再有「当前章」；已保存的阅读进度不动 */
+  /** 回目录：屏幕上不再有「当前章」；已保存的章与各章位置不动，回来还接得上 */
   const backToList = () => {
+    persist({ listOpen: true })
     setListOpen(true)
     setLastGood(null)
   }
@@ -117,13 +133,39 @@ export default function Read() {
     return () => applySystemBars('light')
   }, [theme, setReaderDark])
 
-  // 切章自动回顶：滚动容器是 BookWorkspace 的 <main>（正文 div 自身不滚），章内容渲染后滚它
+  // 章上屏定位：这章有位置记忆就还原到上回读到的地方，没读过回章首——
+  // 滚动容器是 BookWorkspace 的 <main>（正文 div 自身不滚），不归位会把上一章的
+  // 滚动位置带进下一章。内容高度可能晚到（缓存先上屏、后台刷新后重排）：
+  // 开一小段窗，尺寸一变就重新归位，窗关了就不再打断用户滚动
   const shownId = listOpen ? null : chapter?.id
   useEffect(() => {
-    if (shownId) boxRef.current?.closest('main')?.scrollTo({ top: 0 })
+    if (!shownId) return
+    const el = boxRef.current?.closest('main')
+    if (!el) return
+    const ratio = scrollMapRef.current[shownId]
+    let settling = true
+    const apply = () => {
+      const max = el.scrollHeight - el.clientHeight
+      el.scrollTop = max > 0 && ratio ? ratio * max : 0
+    }
+    requestAnimationFrame(() => requestAnimationFrame(apply))
+    const ro = new ResizeObserver(() => {
+      if (settling) apply()
+    })
+    ro.observe(el)
+    if (boxRef.current) ro.observe(boxRef.current)
+    const timer = setTimeout(() => {
+      settling = false
+      ro.disconnect()
+    }, 1500)
+    return () => {
+      clearTimeout(timer)
+      ro.disconnect()
+    }
   }, [shownId])
 
-  // 阅读进度条：跟随 BookWorkspace 的 <main> 滚动，更新拇指位置与高度
+  // 阅读进度条：跟随 BookWorkspace 的 <main> 滚动，更新拇指位置与高度；
+  // 顺带把当前章的已滚比例记进 scrollMap（节流 500ms 落一次盘，切页回来就接得上）
   useEffect(() => {
     if (listOpen || !shownId) {
       setScrollState(null)
@@ -133,11 +175,24 @@ export default function Read() {
     if (!el) return
     const update = () => {
       const max = el.scrollHeight - el.clientHeight
-      setScrollState(
-        max > 0
-          ? { top: el.scrollTop / max, thumb: Math.max(0.05, el.clientHeight / el.scrollHeight) }
-          : null
-      )
+      if (max > 0) {
+        const ratio = el.scrollTop / max
+        setScrollState({ top: ratio, thumb: Math.max(0.05, el.clientHeight / el.scrollHeight) })
+        scrollMapRef.current[shownId] = ratio
+        if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
+        saveTimerRef.current = setTimeout(() => {
+          saveTimerRef.current = null
+          saveJson(`read:${openBookId}`, {
+            chapterId: shownId,
+            fontSize,
+            theme,
+            listOpen,
+            scrollMap: scrollMapRef.current
+          })
+        }, 500)
+      } else {
+        setScrollState(null)
+      }
     }
     update()
     el.addEventListener('scroll', update, { passive: true })
@@ -148,8 +203,12 @@ export default function Read() {
     return () => {
       el.removeEventListener('scroll', update)
       ro.disconnect()
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current)
+        saveTimerRef.current = null
+      }
     }
-  }, [listOpen, shownId])
+  }, [fontSize, listOpen, openBookId, shownId, theme])
 
   if (isError && !book) {
     return <ErrorBox error={error} onRetry={() => refetch()} dark={dark} />
