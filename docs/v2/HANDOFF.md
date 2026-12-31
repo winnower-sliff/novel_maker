@@ -1,16 +1,14 @@
 # 任务交接板
 
-## 当前状态：进行中——APK 智能体时间轴展示改单一事实源（2026-12-31，开发线 `stream-stable`，分支 `feat/stream-stable`）
+## 当前状态：空闲（2026-12-31 夜）
 
-- 需求（用户原话：「apk的智能体关于前端的展示是不稳定不可靠的…刷新较慢、说的正式文字被覆盖…最后实际上只剩下一个正式文字说话框」，裁决选**方案 A**：保留实时感的单一事实源改造，不砍直播）：
-  - [x] ① 过场白话落库：`loop.ts` 带 tool_use 轮次的 `res.text` 也 `say(kind:'chat', interim:true)`（纯文本轮不加 interim）；聊天历史回灌 `runChatJob` 排除 `meta.interim`；手机端 `MessageRow` interim 样式弱一档（淡色、无时间）
-  - [x] ② 直播改快照：`jobs.ts` chatSaver/thinkSaver 落盘节流 3s→500ms、reset 发空 delta（`total=0`）通知前端清屏；`App.tsx` onStream 不再拼增量（删 appendDelta/appendThink 长度对账），delta 只当通知→节流 job.get 拉 payload 整段渲染；`tickerStore.ts` 删 appendDelta/appendThink
-  - [x] ③ 写章任务 `runAgentChapterJob` 的 chatSaver 每轮 reset（payload.answer 与 chat 同语义：只存当前轮；此前跨轮累积，改为快照渲染后会重复显示）
-  - [x] ④ 思考落库截断 4000→20000；`App.tsx` job:onUpdate 只在离开运行态时失效 messages（运行中不重拉整表）
-  - [x] 门禁：typecheck / lint:fix / build 绿；`npm run verify` 全量冒烟后台跑中（日志 `%LOCALAPPDATA%/Temp/opencode/verify-stream-1.log`）
-  - [ ] smoke 适配（如有断言 chat 消息数量/答案的行被 interim 影响）、AGENTS.md 时间轴段更新
-  - [ ] commit+push → 主 checkout `git merge --no-ff` → push → `worktree_remove` → 主 checkout `npm run deploy`（绝不 force）→ `npm run apk`（手机端有改动必须出包）→ 清 HANDOFF 回空闲模板
-- 下一步：看 verify-stream-1.log 结果 → 绿则提交 `fix(mobile): 智能体时间轴直播改单一事实源`（loop.ts / jobs.ts / mobile App.tsx / tickerStore.ts / MessageRow.tsx / AGENTS.md / HANDOFF）→ 收线。
+- 「APK 智能体时间轴展示改单一事实源」**已收线**（合并 `7542693`，开发线 `stream-stable` / 分支 `feat/stream-stable` 均已删——worktree 空目录被占用可能残留空壳，无害；电脑端已部署（PID 9564，4.18.1），随 **APK v4.18.2** 上线，release `5511fe9` tag v4.18.2 已推；`npm run verify` 27 套全绿）：需求＝用户原话「apk的智能体关于前端的展示是不稳定不可靠的…刷新较慢、说的正式文字被覆盖…最后实际上只剩下一个正式文字说话框」，裁决选**方案 A**（保留实时感的单一事实源改造，不砍直播）。改动：
+  - ① 过场白话落库：`loop.ts` 带 tool_use 轮次的 `res.text` 也 `say(kind:'chat', interim:true)`（纯文本轮/收尾不加）；`runChatJob` 聊天历史回灌排除 `meta.interim`；手机端 `MessageRow` interim 气泡淡色、无时间戳。
+  - ② 直播改快照：`chatSaver/thinkSaver` 落盘节流 3s→500ms、reset 发空 delta（`total=0`）通知前端清屏；`App.tsx` onStream 不再拼增量（删 `appendDelta/appendThink` 长度对账），delta 只当「有新内容」通知 → 节流 `job.get` 拉 `payload.answer/thinkingText` 整段覆盖 `tickerStore`；`tickerStore.ts` 删 `appendDelta/appendThink`。
+  - ③ 写章任务 `runAgentChapterJob` 的 `chatSaver` 每轮 reset（`payload.answer` 与 chat 同语义：只存当前轮）。
+  - ④ 思考落库截断 4000→20000；`job:onUpdate` 运行中不失效 messages（只在离开运行态时重拉）。
+- 本轮真机验收三条：①任务跑完 / 刷新 / 重进后，每轮过场白话（淡色、无时间）都在时间轴上，不再只剩最终一句；②直播预览随快照整段刷新、不闪烁不重复，消息落库后预览清掉、位置不跳；③写章任务同样能看到各轮过场。
+- 「候选清单」与「等作者决定」均未排期，做之前先逐项重新核实证据。生产数值见「主 checkout 关键事实」。
 
 ## 上一状态（空闲，2026-12-30 深夜）
 
