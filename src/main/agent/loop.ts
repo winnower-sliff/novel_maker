@@ -1113,7 +1113,7 @@ ${rows}
     )
     // 思考块独立成卡（opencode 式交错：思考→工具→对话按真实顺序上墙）
     if ((res.thinking ?? '').trim()) {
-      opts.say((res.thinking ?? '').trim().slice(0, 4000), { kind: 'thinking', jobId })
+      opts.say((res.thinking ?? '').trim().slice(0, 20000), { kind: 'thinking', jobId })
     }
     // 直写兜底：草稿开着时导演把正文直接当回复输出——够一章就收进草稿（不进聊天流），推它继续交
     const prose = res.text.trim()
@@ -1130,9 +1130,13 @@ ${rows}
       })
       continue
     }
-    // 白话（有 tool_use 时通常为空，跳过落消息避免噪音）
-    if (res.text.trim() && !res.toolUses.length) {
-      opts.say(res.text.trim(), { kind: 'chat', jobId })
+    // 白话一律落库：带工具的轮次是过场说明（interim 标记，聊天历史回灌不取），纯文本轮是正式回复
+    if (res.text.trim()) {
+      opts.say(res.text.trim(), {
+        kind: 'chat',
+        jobId,
+        interim: res.toolUses.length > 0 || undefined
+      })
     }
     finishText = res.text.trim() || finishText
     turn++

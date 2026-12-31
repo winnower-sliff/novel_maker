@@ -221,22 +221,25 @@ function pushMessage(input: Parameters<typeof appendMessage>[0]): ChatMessageRow
 }
 
 /**
- * 节流落盘（3s）：流式内容中途落库供断网/杀 APP 后恢复显示，
+ * 节流落盘：流式内容中途落库供断网/杀 APP 后恢复显示，
  * 顺带续看门狗——模型在持续吐字就是有进展，哪怕这一轮还没结束。
+ * ms = 节流间隔：任务快照（answer/thinkingText）是前端直播的唯一数据源，用短间隔；
+ * 其余调用方（无 payload 只续狗）沿用 3s。
  */
 function persist(
   jobId: string,
   payload: Partial<JobPayload> | undefined,
-  lastSave: number
+  lastSave: number,
+  ms = 3000
 ): number {
   const now = Date.now()
-  if (now - lastSave <= 3000) return lastSave
+  if (now - lastSave <= ms) return lastSave
   updateJob(jobId, payload ? { payload, watchdogAt: now } : { watchdogAt: now })
   return now
 }
 
-/** 导演白话流式（chat 气泡）：delta 带累计长度 total，前端失配即全量补拉（服务端唯一真相源）；
- * reset() 供 agent 每轮开始清空（新一轮 total 从 0 重计，旧流让位给已落库消息卡） */
+/** 导演白话流式（chat 气泡）：delta 只是「有新内容」的通知，前端收到即拉任务快照整段渲染（服务端唯一真相源）；
+ * reset() 供 agent 每轮开始/断线重试清空（新一轮从 0 重计，旧流让位给已落库消息卡）——同时发一条空 delta 通知前端补拉清屏 */
 type Saver = ((t: string) => void) & { reset: () => void }
 function chatSaver(jobId: string): Saver {
   let acc = ''
@@ -244,27 +247,29 @@ function chatSaver(jobId: string): Saver {
   const fn = (t: string) => {
     acc += t
     emitJobDelta(jobId, 'text', t, acc.length)
-    lastSave = persist(jobId, { answer: acc }, lastSave)
+    lastSave = persist(jobId, { answer: acc }, lastSave, 500)
   }
   fn.reset = () => {
     acc = ''
     updateJob(jobId, { payload: { answer: '' } })
+    emitJobDelta(jobId, 'text', '', 0)
   }
   return fn
 }
 
-/** 思考链流式（思考卡内实时刷新）：与 chatSaver 同款节流落盘 payload.thinkingText */
+/** 思考链流式（思考卡内实时刷新）：与 chatSaver 同款（payload 快照为唯一数据源、reset 发空 delta） */
 function thinkSaver(jobId: string): Saver {
   let acc = ''
   let lastSave = 0
   const fn = (t: string) => {
     acc += t
     emitJobDelta(jobId, 'thinking', t, acc.length)
-    lastSave = persist(jobId, { thinkingText: acc }, lastSave)
+    lastSave = persist(jobId, { thinkingText: acc }, lastSave, 500)
   }
   fn.reset = () => {
     acc = ''
     updateJob(jobId, { payload: { thinkingText: '' } })
+    emitJobDelta(jobId, 'thinking', '', 0)
   }
   return fn
 }
@@ -425,6 +430,8 @@ async function runAgentChapterJob(
       ? `写第 ${chapterNo} 章。作者给出的倾向：${direction.text}。据此定具体走向，按写章任务纪律自主完成全流程。`
       : `写第 ${chapterNo} 章。作者没有给倾向：综合现状卡、伏笔与前文自主定走向，按写章任务纪律自主完成全流程。`) +
     guideNote
+  // 过场白话现在也落库（interim）：payload.answer 与 chat 任务同语义（只存当前轮），每轮开始清一次
+  const chapterChat = chatSaver(job.id)
   // 计划模式下 direction.text = 已批准的计划 + 作者补充：作为「本章计划」交给写作子智能体；否则是作者对本章的倾向
   const planMode = Boolean(book.planMode)
   const revisions = revisionSink()
@@ -440,9 +447,12 @@ async function runAgentChapterJob(
       chapterGuide: guide || undefined,
       tools: [...toolDefs(), ...interceptorDefs('chapter')],
       signal,
-      onDelta: chatSaver(job.id),
+      onDelta: chapterChat,
       say: agentSay(job.id, job.bookId),
-      onTurn: () => updateJob(job.id, { watchdogAt: Date.now() }),
+      onTurn: () => {
+        updateJob(job.id, { watchdogAt: Date.now() })
+        chapterChat.reset()
+      },
       onProgress: progressRelay(job.id),
       onChapterRevised: revisions.onChapterRevised,
       ...injectionHooks(job),
@@ -724,7 +734,7 @@ async function runChatJob(job: Job, signal: AbortSignal): Promise<Job | null> {
   // 对话历史投影：只带文本 chat 消息（user+assistant），工具卡/动作不回灌；
   // 本次发言已在入队时落库（带本任务 id），按 id 排除——作者说过一模一样的话也要保留
   const history: ChatMessage[] = listMessages(job.bookId, { limit: 40 })
-    .filter((m) => m.meta?.kind === 'chat' && m.meta?.jobId !== job.id)
+    .filter((m) => m.meta?.kind === 'chat' && m.meta?.jobId !== job.id && m.meta?.interim !== true)
     .slice(-12)
     .map((m) => ({ role: m.role, content: m.content }))
   // 计划模式：同书有等待确认的计划时，让导演看得到计划（等待期可聊）

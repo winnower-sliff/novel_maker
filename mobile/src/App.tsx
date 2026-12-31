@@ -48,9 +48,12 @@ export default function App() {
     })
     const unUpdate = window.api.job.onUpdate((_jobId, job) => {
       void qc.invalidateQueries({ queryKey: qk.jobs(job.bookId) })
-      void qc.invalidateQueries({ queryKey: qk.messages(job.bookId) })
-      // 任务离开运行态（收工 / 失败 / 取消 / 重试重新排队）：写手的字数进度条清掉，不带到下一轮
-      if (job.state !== 'running') tickerStore(job.id).getState().setProgress(null)
+      // 运行中的状态变化（入队→开跑）不会新增消息（追加走 message:append 事件），不重拉整表；
+      // 只有离开运行态（收工 / 失败 / 取消）才补拉消息，兜住漏掉的事件与收尾补的那条回音
+      if (job.state !== 'running') {
+        void qc.invalidateQueries({ queryKey: qk.messages(job.bookId) })
+        tickerStore(job.id).getState().setProgress(null)
+      }
       if (job.state === 'done') {
         void qc.invalidateQueries({ queryKey: qk.book(job.bookId) })
         void qc.invalidateQueries({ queryKey: qk.statusCard(job.bookId) })
@@ -59,21 +62,14 @@ export default function App() {
     const unProgress = window.api.job.onProgress((jobId, p) => {
       tickerStore(jobId).getState().setProgress(p)
     })
-    // chat 流式：thinking 折叠区 + 正文白话。长度对不上时按服务端快照（真相源）校正——
-    // 快照几秒才落一次盘，所以只允许一个在途、至多 500ms 一次；过期/重复的增量直接丢弃
+    // chat 流式（thinking 折叠区 + 正文白话）：delta 只当「有新内容」的通知用——
+    // 直播内容一律从任务快照（payload.answer/thinkingText，服务端唯一真相源）整段拉取渲染，
+    // 不在前端拼接增量（错位/闪烁的根源）；单在途、至多 500ms 拉一次
     let pulling = false
     let lastPull = 0
-    const onStream = (jobId: string, kind: 'thinking' | 'chat', chunk: string, total: number) => {
+    const onStream = (jobId: string, kind: 'thinking' | 'chat') => {
       const ts = tickerStore(jobId)
-      const st = ts.getState()
       const isThink = kind === 'thinking'
-      const cur = isThink ? st.thinking : st.chatText
-      const seen = isThink ? st.thinkTotal : st.chatTotal
-      const at = total - chunk.length
-      const append = () => (isThink ? st.appendThink(chunk, total) : st.appendDelta(chunk, total))
-      if (cur.length === at) return append()
-      // at===0 是模型重试后从头重发，要接住；其余比已记录位置旧的是过期/重复增量
-      if (total <= seen && at > 0) return
       if (pulling || Date.now() - lastPull < 500) return
       pulling = true
       lastPull = Date.now()
@@ -81,16 +77,17 @@ export default function App() {
         .get(jobId)
         .then((j) => {
           const text = isThink ? (j?.payload.thinkingText ?? '') : (j?.payload.answer ?? '')
-          if (isThink) ts.getState().setThinking(text)
-          else ts.getState().setChatText(text)
+          const len = text.length
+          if (isThink) ts.getState().setThinking(text, len)
+          else ts.getState().setChatText(text, len)
         })
         .catch(() => {})
         .finally(() => {
           pulling = false
         })
     }
-    const unDelta = window.api.job.onDelta((jobId, kind, chunk, total) => {
-      onStream(jobId, kind === 'thinking' ? 'thinking' : 'chat', chunk, total)
+    const unDelta = window.api.job.onDelta((jobId, kind) => {
+      onStream(jobId, kind === 'thinking' ? 'thinking' : 'chat')
     })
     return () => {
       unAppend()
