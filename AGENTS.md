@@ -77,9 +77,10 @@
   送达点（`agent/loop.ts` 的 `deliver()`，`LoopOpts.takeInjection / onInjected / onUnlocked`）：上一轮工具**全部**执行完之后、下一次模型调用之前（每轮顶部）+ 三处收尾返回前（finish 收工 / 纯文本终轮 / 抗议收尾）再查一次，有就接着跑、绝不丢（finish 后被插话救活的，先把上一轮收尾话补给作者再接着干）；多工具同轮的 tool_result 必须连续，插话不插在工具中间；到达时轮次预算放宽到 `turn + 8`；插话原文并入 task 消息（压缩不丢）。写章任务全程都在导演这一层（直写），插话在导演轮间送达。
   只读任务收到写作模式的插话即**解锁**（循环内 `readOnly=false`、系统提示每轮重建自然去掉只读一节、`payload.readOnly` 清空、`onUnlocked`），导演拿着自己刚给的建议直接动手；写作任务收到只读插话**不降级**（只回一句「这句只回答、不因这句发起新改动」的说明，闸门只松不紧）。
 - **聊天时间轴**：`messages` 表是单一事实源，`meta.kind` = action（用户动作）/ chat（导演白话）/ thinking（思考）/ tool（工具卡）/ job（节点卡）。事件四个：
-  `job:update`、`job:progress`（直写已累计字数，同一份落 `job.payload.progress`；`null` = 直写收工、收起进度）、`job:delta`（白话与思考的流式增量，带累计长度 total）、`message:append`（工具卡也走它）。
+  `job:update`、`job:progress`（直写已累计字数，同一份落 `job.payload.progress`；`null` = 直写收工、收起进度）、`job:delta`（**只是「有新内容」的通知**，带累计长度 total；前端收到就 `job.get` 拉任务快照整段渲染，不再在前端拼增量）、`message:append`（工具卡也走它）。
+  **过场白话也落库**（2026-12-31）：`res.text` 无论有没有 tool_use 都落一条 chat 消息——带工具的轮次标 `meta.interim:true`（过场说明，手机端样式弱一档、不占主位），纯文本轮/收尾是正式回复；**聊天历史回灌（末 12 条）只取非 interim 的 chat 行**。全轮过场白话落库后刷新/重进不再只剩最后一句话。
   **正文、改章等一切生成内容不进聊天流**——agent 一律调工具产出，聊天里只有对话、思考、工具卡和成品卡（入书卡）；没入书的草稿连工具卡详情里也不出现（工具用 `ToolResult.card` 把详情换成给作者看的说明）。
-  流式内容周期落进 job 的 `payload.answer` / `payload.draftText`，服务端是唯一真相源。
+  流式内容周期落进 job 的 `payload.answer` / `payload.thinkingText`（chatSaver/thinkSaver 每 500ms 落盘、每轮开始或断线重试 reset 并发一条空 delta 通知清屏），服务端是唯一数据源：直播预览显示的永远是快照兜底。
 - **写章**（走向卡已废除，用户决策：聊天驱动、agent 自主定走向；**写手已裁撤，正文由导演分段直写**，见 DECISIONS §21）：`job:startWrite [bookId, hint?]` → 若书开了 `planMode`，先出本章计划书并停在 `waiting_user`（step = `plan`），
   `job:approvePlan [jobId, feedback?]` 后入队 → `runAgentLoop(mode:'chapter')`：`get_write_context` → `write_chapter_draft` 开写（brief 60–4000 字校验，范文起点与本章指引随回执注入，进度报 0 字）→ 导演自己 `submit_draft` 分段交正文（每段 ≤1500 字，按累计字数发进度）→ `submit_draft {done:true}` 自检闸（有 major 且退回不足 2 次就退回，附问题与负向词全部出现位置；被退回后 `revise_draft` 改完**自动复检**；交稿主持在 `agent/draft.ts`，行为与原写手一致）→ `commit_chapter {summary?, title?}` 入书（summary 30–2000 字，没交时 data 提醒补）→ 沉淀（evidence 照抄正文原句）→ `finish`。
   开写后导演把 ≥200 字正文直接当回复输出的，整章收进草稿（不进聊天流）并推它继续——纯文本兜底保留；跑满轮数 / 取消时草稿不入书，任务进度由 jobs 层在 finally 清掉。
@@ -184,7 +185,7 @@
 - **只读开关**（`lib/readonlyStore.ts` + `InputBar` 左侧的「只读」钮）：开着实心高亮（`aria-pressed`），发送时带 `readOnly:true`，输入框占位「随便问，不会改动任何内容」；手机本地记住（走 `lib/persist.ts`：APK 原生 Preferences / 浏览器 localStorage——不用 zustand 的 persist 中间件，它只写 localStorage，WebView 重启会丢），不按书存；只跟下一条消息走，不动在跑的任务。有可插的在跑任务时输入框占位改「（会插进当前任务）」（`Write.tsx` 用 `isInjectableJob(active)` 算、传给 `InputBar`），插话的作者气泡下方多一行状态（`MessageRow` 看 `meta.injected` 与 `meta.deliveredAt`）：「等导演手头这轮做完」→ 送达后「导演已看到」；任务结束都没送到则「没赶上，这句没被处理」。
 - `lib/bridge.ts`：`buildApi(transport)` 跑在 fetch + 单例 `EventSource('/api/events')` 上；invoke 带 30s 超时；SSE 断成 CLOSED 后手动退避重建并派发 `nm-sse-reconnect`。
 - 数据层 = TanStack Query（`lib/queries.ts`，写后按 key 失效）；UI 态 = zustand（`uiStore`、`tickerStore`、`conn`）。query 结果按可空处理（`.data?.x`）。
-- 流式恢复：前端收到的 delta 长度与 total 失配时用 `job.get` 补拉，不要在前端自行拼接猜测。
+- 流式直播：`job:delta` 只当「有新内容」的通知，前端节流（单在途 + 500ms）`job.get` 拉任务快照，用 `payload.thinkingText` / `payload.answer` 整段覆盖 `tickerStore` 渲染——**不在前端拼增量、不做长度对账**；消息落库（`message:append`）时清掉对应预览，过场白话（`meta.interim`）以淡色显示、无时间戳。
 - 直写进度条：写作页时间轴底部（`StreamRow`）。实时值来自 `job:progress`（`tickerStore.progress`）；本地没有实时值时取任务快照 `payload.progress`（重开应用），SSE 重连后拉 `job.get` 覆盖——服务端是唯一真相源；任务离开运行态清掉。`ToolCard` 认 `meta.words`（累计字数角标）与 `meta.brief`（任务简报摘要，全文在详情）。
 - 样式：Tailwind v4 的唯一扫描源 = `mobile/src`（vite root，无 `@source`）；`styles.css` 用了 `@apply`。
 - 原生插件（`mobile-app/android/app/src/main/java/com/novelmaker/mobile/MainActivity.java`）：**`registerPlugin` 必须写在 `super.onCreate` 之前**，否则报 plugin is not implemented。

@@ -9,16 +9,14 @@ import { create, type StoreApi, type UseBoundStore } from 'zustand'
 
 interface TickerState {
   progress: { phase: string; chars: number } | null
-  /** chat 白话流式（正文） */
+  /** chat 白话流式（正文，直播预览；内容一律来自任务快照，见 App.tsx onStream） */
   chatText: string
   chatTotal: number
-  /** 思考链流式（折叠区） */
+  /** 思考链流式（折叠区，直播预览；内容一律来自任务快照） */
   thinking: string
   thinkTotal: number
   setProgress: (p: { phase: string; chars: number } | null) => void
-  appendDelta: (chunk: string, total: number) => void
   setChatText: (t: string, total?: number) => void
-  appendThink: (chunk: string, total: number) => void
   setThinking: (t: string, total?: number) => void
   reset: () => void
 }
@@ -36,19 +34,7 @@ export function tickerStore(jobId: string): UseBoundStore<StoreApi<TickerState>>
       thinking: '',
       thinkTotal: 0,
       setProgress: (progress) => set({ progress }),
-      appendDelta: (chunk, total) =>
-        set((st) =>
-          total < st.chatTotal
-            ? { chatText: chunk, chatTotal: total }
-            : { chatText: st.chatText + chunk, chatTotal: total }
-        ),
       setChatText: (t, total) => set({ chatText: t, chatTotal: total ?? t.length }),
-      appendThink: (chunk, total) =>
-        set((st) =>
-          total < st.thinkTotal
-            ? { thinking: chunk, thinkTotal: total }
-            : { thinking: st.thinking + chunk, thinkTotal: total }
-        ),
       setThinking: (t, total) => set({ thinking: t, thinkTotal: total ?? t.length }),
       reset: () => set({ progress: null, chatText: '', chatTotal: 0, thinking: '', thinkTotal: 0 })
     }))

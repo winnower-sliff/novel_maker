@@ -73,13 +73,23 @@ export const MessageRow = memo(function MessageRow({
     }
   }
   // chat 对话 / 找不到 job 的孤儿节点 → 白话气泡
+  // interim = 带工具调用轮次的过场说明（下一轮还有动作）：样式弱一档、不带时间，正式回复仍占主位
+  const interim = meta.interim === true
   return (
     <div className="flex justify-start px-4 py-1.5">
-      <div className="max-w-[88%]">
-        <div className="rounded-2xl rounded-tl-sm border border-orange-100 bg-white px-3.5 py-2 text-sm leading-relaxed text-stone-700">
+      <div className={`max-w-[88%] ${interim ? 'opacity-80' : ''}`}>
+        <div
+          className={`rounded-2xl rounded-tl-sm border px-3.5 py-2 text-sm leading-relaxed ${
+            interim
+              ? 'border-stone-100 bg-stone-50 text-stone-500'
+              : 'border-orange-100 bg-white text-stone-700'
+          }`}
+        >
           <Markdown text={msg.content} />
         </div>
-        <div className="mt-0.5 pl-1 text-[10px] text-stone-400">{hhmm(msg.createdAt)}</div>
+        {!interim && (
+          <div className="mt-0.5 pl-1 text-[10px] text-stone-400">{hhmm(msg.createdAt)}</div>
+        )}
       </div>
     </div>
   )
