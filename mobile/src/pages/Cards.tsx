@@ -549,15 +549,7 @@ function CharacterDetail({ ch }: { ch: Character }) {
       {ch.relations && ch.relations.length > 0 && (
         <div className="mb-3">
           <div className="mb-1 text-[11px] text-stone-400">关系</div>
-          {ch.relations.map((r, i) => (
-            <div
-              // biome-ignore lint/suspicious/noArrayIndexKey: 静态展示片段，无行内状态
-              key={i}
-              className="text-xs text-stone-500"
-            >
-              {ch.name} —{r.label}— {r.to}
-            </div>
-          ))}
+          <JsonView value={ch.relations.map((r) => ({ 对方: r.to, 关系: r.label }))} />
         </div>
       )}
       {dataKeys.length > 0 && (
