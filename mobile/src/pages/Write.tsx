@@ -163,7 +163,13 @@ export default function Write() {
         <div className="h-3" />
       </div>
 
-      <InputBar active={active} injectable={injectable} refresh={refreshAll} onSend={sendPending} />
+      <InputBar
+        active={active}
+        bookId={bookId}
+        injectable={injectable}
+        refresh={refreshAll}
+        onSend={sendPending}
+      />
     </div>
   )
 }

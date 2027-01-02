@@ -1,5 +1,6 @@
 import type { Job } from '@shared/types'
 import { useLayoutEffect, useRef, useState } from 'react'
+import { useDraftStore } from '../../lib/draftStore'
 import { useReadOnlyStore } from '../../lib/readonlyStore'
 import { useKeyboardInset } from '../../lib/useKeyboardInset'
 
@@ -12,16 +13,21 @@ import { useKeyboardInset } from '../../lib/useKeyboardInset'
  */
 export default function InputBar({
   active,
+  bookId,
   injectable,
   refresh,
   onSend
 }: {
   active: Job | null
+  bookId: string
   injectable: boolean
   refresh: () => void
   onSend: (text: string) => Promise<void>
 }) {
-  const [text, setText] = useState('')
+  // 草稿存 draftStore（按书持久化）：切页卸载 / 后台清空 WebView 都不丢
+  const text = useDraftStore((s) => s.drafts[bookId] ?? '')
+  const setDraft = useDraftStore((s) => s.setDraft)
+  const clearDraft = useDraftStore((s) => s.clearDraft)
   const [busy, setBusy] = useState(false)
   const taRef = useRef<HTMLTextAreaElement>(null)
   const kbInset = useKeyboardInset()
@@ -59,10 +65,11 @@ export default function InputBar({
   const send = async () => {
     const t = text.trim()
     if (!t || busy) return
-    setText('')
     setBusy(true)
     try {
       await onSend(t)
+      // 发送成功才清草稿：失败时保留，作者改完重发（乐观气泡也有失败可重发）
+      clearDraft(bookId)
     } finally {
       setBusy(false)
       refresh()
@@ -92,7 +99,7 @@ export default function InputBar({
           className="min-h-[42px] max-h-[142px] min-w-0 flex-1 resize-none rounded-2xl border border-orange-100 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-orange-700"
           placeholder={placeholder}
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => setDraft(bookId, e.target.value)}
           onKeyDown={(e) => {
             if (
               e.key === 'Enter' &&
